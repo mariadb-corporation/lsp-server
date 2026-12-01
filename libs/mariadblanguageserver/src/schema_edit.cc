@@ -1798,20 +1798,6 @@ bool only_comments(std::string_view s) {
   return true;
 }
 
-// The end of the line holding `p`: where its line break starts.
-uint32_t line_end(std::string_view text, uint32_t p) {
-  while (p < text.size() && text[p] != '\n') ++p;
-  if (p < text.size() && p > 0 && text[p - 1] == '\r') --p;
-  return p;
-}
-
-// Past the line break at `p` (which line_end() gave), if there is one.
-uint32_t past_line_break(std::string_view text, uint32_t p) {
-  if (p < text.size() && text[p] == '\r') ++p;
-  if (p < text.size() && text[p] == '\n') ++p;
-  return p;
-}
-
 // Whether `r` stands alone on its line, after blanks.
 bool own_line(std::string_view text, Range r) {
   const uint32_t lb = line_begin(text, r.begin);

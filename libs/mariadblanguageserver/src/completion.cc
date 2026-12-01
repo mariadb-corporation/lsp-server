@@ -164,7 +164,8 @@ std::string snippet_escape(std::string_view text) {
   return out;
 }
 
-uint32_t line_end(std::string_view text, uint32_t offset) {
+// The end of the line holding `offset`, at any `\r` or `\n` (LSP lines).
+uint32_t lsp_line_end(std::string_view text, uint32_t offset) {
   while (offset < text.size() && text[offset] != '\n' && text[offset] != '\r') ++offset;
   return offset;
 }
@@ -202,7 +203,7 @@ std::string place_clauses(std::string_view text, uint32_t begin, uint32_t body_e
   if (!own_line && statement.find('\n') == std::string_view::npos) {
     if (width == 0) return flat;
     const uint32_t lb = line_begin(text, at);
-    const auto length = static_cast<int64_t>(char_count(text.substr(lb, line_end(text, at) - lb)) +
+    const auto length = static_cast<int64_t>(char_count(text.substr(lb, lsp_line_end(text, at) - lb)) +
                                              char_count(flat)) +
                         extra;
     if (length <= static_cast<int64_t>(width)) return flat;

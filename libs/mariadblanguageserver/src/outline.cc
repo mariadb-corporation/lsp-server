@@ -21,20 +21,129 @@
 #include <rapidjson/writer.h>
 
 #include <algorithm>
+#include <bitset>
 #include <functional>
 #include <optional>
+#include <set>
 
 #include "mdbls/lsp/json_position.h"
 #include "mdbls/navigation.h"
 #include "mdbparse.h"
+#include "text_util.h"
 
 namespace mdbls {
+
+namespace {
+
+// Whether the line starting at `at` is a `--` comment of a comment-only
+// statement of `index`: not SQL, a string or a statement's body, and not in
+// a block comment (the splitter keeps a run of comments, a block comment and
+// the lines after it, in one statement).
+bool is_line_comment(std::string_view text, const Statement_index &index, uint32_t at) {
+  if (text.substr(at, 2) != "--") return false;
+  const auto &st = index.statements();
+  const size_t k = index.find(at);
+  if (k >= st.size() || st[k].kind != Statement_kind::comment || st[k].begin > at) return false;
+  size_t p = st[k].begin;
+  while (p < at) {
+    if (text.substr(p, 2) == "/*") {
+      const size_t q = text.find("*/", p + 2);
+      if (q == std::string_view::npos || q + 2 > at) return false;
+      p = q + 2;
+    } else if (text[p] == '#' || text.substr(p, 2) == "--") {
+      p = text.find('\n', p);  // before `at`, which starts a line
+    } else {
+      ++p;
+    }
+  }
+  return p == at;
+}
+
+// The first and last line of a banner: `-- ` and one or more `#`, then
+// nothing but blanks.
+bool is_hash_rule(std::string_view line) {
+  if (!line.starts_with("-- #")) return false;
+  size_t p = 3;
+  while (p < line.size() && line[p] == '#') ++p;
+  return trim(line.substr(p)).empty();
+}
+
+// A banner's description line: `--`, then a blank or the end of the line.
+bool is_description_line(std::string_view line) {
+  return line.starts_with("--") && (line.size() == 2 || line[2] == ' ' || line[2] == '\t');
+}
+
+// The section banners of `text` (msm_plugin's docs/script-format.md),
+// source 0: each line a `--` comment at column 0 (is_line_comment), so a
+// banner-shaped text in a string literal, a block comment or a routine body
+// is none.  Found from the marker lines, so a text without them costs one
+// search.
+std::vector<Section> find_sections(std::string_view text, const Statement_index &index) {
+  std::vector<Section> out;
+  auto line_at = [&](uint32_t at) { return text.substr(at, line_end(text, at) - at); };
+  auto next = [&](uint32_t at) { return past_line_break(text, line_end(text, at)); };
+  auto is_comment = [&](uint32_t at) { return at < text.size() && is_line_comment(text, index, at); };
+  for (size_t m = text.find(k_msm_marker); m != std::string_view::npos; m = text.find(k_msm_marker, m + 1)) {
+    const auto at = static_cast<uint32_t>(m);
+    if (at == 0 || text[at - 1] != '\n') continue;  // not at column 0, or no line above
+    const uint32_t first = line_begin(text, at - 1);
+    if (!out.empty() && first < out.back().body_begin) continue;  // the last line of the one before
+    const auto marker = msm_marker(line_at(at));
+    if (!marker || !is_hash_rule(line_at(first)) || !is_comment(first) || !is_comment(at)) continue;
+    uint32_t last = next(at);
+    while (is_comment(last) && is_description_line(line_at(last)) && !is_hash_rule(line_at(last))) last = next(last);
+    if (!is_comment(last) || !is_hash_rule(line_at(last))) continue;
+    out.push_back({std::string(marker->id), std::string(marker->title), first, next(last), 0});
+  }
+  return out;
+}
+
+// Appends the sections `found` of one file, `source` (0 the script, k
+// includes[k - 1], which is `include`), with a note on each whose id an
+// earlier one of the file has.  The note's position is its `start`; only
+// an included file's note starts with "FILE:LINE: ", as every included
+// note does, which schema_edit's self-check (note_key) strips before it
+// compares messages before and after an edit.
+void add_file_sections(Outline &out, std::vector<Section> found, uint32_t source, const Source_include *include) {
+  std::bitset<1000> seen;  // ids are three digits
+  for (Section &s : found) {
+    s.source = source;
+    const size_t id = static_cast<size_t>(std::stoi(s.id));
+    if (seen.test(id)) {
+      std::string message = "MSM Section " + s.id + " appears more than once; a file's section ids are unique";
+      if (include != nullptr) message = source_location(*include, s.begin) + ": " + message;
+      out.notes.push_back({s.begin, Note_kind::duplicate_section, false, std::move(message), source});
+    }
+    seen.set(id);
+    out.sections.push_back(std::move(s));
+  }
+}
+
+// Puts notes [from, end) where they stand among those before them, which
+// are in script order, a note from an include where its directive stands
+// (as fold_outline() and fold_expanded() leave a build_outline()'s notes;
+// not a workspace outline's, whose sources are files).
+void merge_notes(Outline &out, size_t from, const std::vector<Source_include> &includes) {
+  if (from == out.notes.size()) return;
+  auto at = [&](const Note &n) {
+    return n.source > 0 && n.source <= includes.size() ? includes[n.source - 1].directive.statement.begin : n.at;
+  };
+  auto before = [&](const Note &a, const Note &b) { return at(a) < at(b); };
+  const auto mid = out.notes.begin() + static_cast<std::ptrdiff_t>(from);
+  std::stable_sort(mid, out.notes.end(), before);
+  std::inplace_merge(out.notes.begin(), mid, out.notes.end(), before);
+}
+
+}  // namespace
 
 Outline build_outline(std::string_view text, const Statement_index &index, Parser_pool &pool,
                       const Outline_options &options) {
   Outline out;
   out.catalog.set_current_schema(options.schema);
   fold_outline(out, text, index, pool, options, 0);
+  const size_t first_note = out.notes.size();
+  add_file_sections(out, find_sections(text, index), 0, nullptr);
+  merge_notes(out, first_note, {});
   return out;
 }
 
@@ -184,6 +293,49 @@ void set_contexts(Source_expansion &e, const Statement_index &index, const std::
   }
 }
 
+// The sections of the script and of each file it includes, from the
+// banners of the expanded text by the file all their lines come from.  An
+// included file counts once, whole: when its slice selects less, or it does
+// not end in a line break, it is split on its own, with the script's state
+// where it is first included.
+void add_sections(Outline &out, const Source_expansion &e, const Statement_index &index,
+                  const Index_options &index_options) {
+  const size_t first_note = out.notes.size();
+  std::vector<std::vector<Section>> found(e.includes.size() + 1);
+  for (Section &s : find_sections(e.text, index)) {
+    const uint32_t length = s.body_begin - s.begin;
+    const auto first = e.map(s.begin);
+    const auto last = e.map(s.body_begin - 1);
+    if (first.source != last.source || last.offset - first.offset != length - 1) continue;
+    s.begin = first.offset;
+    s.body_begin = first.offset + length;
+    found[first.source].push_back(std::move(s));
+  }
+  add_file_sections(out, std::move(found[0]), 0, nullptr);
+  std::set<std::string> done;
+  for (size_t k = 0; k < e.includes.size(); ++k) {
+    const auto &inc = e.includes[k];
+    if (!inc.read || !done.insert(inc.path).second) continue;
+    std::vector<Section> sections;
+    // A whole file that ends in a line break; one without has its last
+    // line joined to the script's next in the expanded text, so a banner
+    // closing the file would be lost there.
+    if (inc.selected.begin == 0 && inc.selected.end == inc.text.size() &&
+        (inc.text.empty() || inc.text.back() == '\n')) {
+      sections = std::move(found[k + 1]);
+    } else {
+      Index_options io = index_options;
+      if (inc.context.known) {
+        io.sql_mode = inc.context.sql_mode;
+        io.delimiter = inc.context.delimiter;
+      }
+      sections = find_sections(inc.text, Statement_index::build(inc.text, io));
+    }
+    add_file_sections(out, std::move(sections), static_cast<uint32_t>(k + 1), &inc);
+  }
+  merge_notes(out, first_note, e.includes);
+}
+
 }  // namespace
 
 void fold_outline(Outline &out, const Source_expansion &e, Parser_pool &pool,
@@ -203,6 +355,7 @@ Outline build_outline(Source_expansion expansion, Parser_pool &pool,
       Statement_index::build_parallel(expansion.text, index_options, 0));
   fold_expanded(out, expansion, *index, pool, options, 0, sources);
   set_contexts(expansion, *index, options.schema);
+  add_sections(out, expansion, *index, index_options);
   auto expanded = std::make_shared<Outline::Expanded>();
   expanded->text = std::move(expansion.text);
   expanded->segments = std::move(expansion.segments);
@@ -256,7 +409,7 @@ class Json_outline {
   // An object from an included file: `source` is its index in `includes`,
   // its ranges are positions in that file.
   void origin(const Origin &o) {
-    if (included(o)) {
+    if (included(o.source)) {
       w_.Key("source");
       w_.Uint(o.source - 1);
     }
@@ -265,15 +418,20 @@ class Json_outline {
     w_.Key("selection_range");
     source_range(o, o.name);
   }
-  bool included(const Origin &o) const { return o.source > 0 && o.source <= includes_.size(); }
-  // `r`, a range in the file `o` comes from.
-  void source_range(const Origin &o, Range r) {
-    if (included(o)) {
-      const auto &inc = includes_[o.source - 1];
+  bool included(uint32_t source) const { return source > 0 && source <= includes_.size(); }
+  // `r`, a range in the file of `source`.
+  void source_range(uint32_t source, Range r) {
+    if (included(source)) {
+      const auto &inc = includes_[source - 1];
       lsp::write_range(w_, inc.text, inc.lines, r.begin, r.end);
     } else {
       lsp::write_range(w_, text_, lines_, r.begin, r.end);
     }
+  }
+  void source_range(const Origin &o, Range r) { source_range(o.source, r); }
+  // The size of the file of `source`.
+  size_t file_size(uint32_t source) const {
+    return included(source) ? includes_[source - 1].text.size() : text_.size();
   }
   void options(const std::vector<std::pair<std::string, std::string>> &opts) {
     w_.Key("options");
@@ -743,6 +901,7 @@ const std::vector<const char *> &outline_features() {
       "rest_object_details",  // a REST object's data mapping, PARAMETERS/RESULT, options
       "rest_settings",        // REST services' and schemas' settings, ALTER REST SCHEMA
       "rest_statements",      // every statement of each REST service, schema, object, content set
+      "sections",             // sections: MSM section banners of the script and its includes
   };
   return features;
 }
@@ -795,6 +954,26 @@ std::string outline_json(const Outline &outline, std::string_view text, const Li
     }
     w.EndArray();
   }
+  // MSM section banners (feature `sections`).
+  w.Key("sections");
+  w.StartArray();
+  for (size_t k = 0; k < outline.sections.size(); ++k) {
+    const Section &s = outline.sections[k];
+    const uint32_t end = section_end(outline.sections, k, j.file_size(s.source));
+    w.StartObject();
+    j.str("id", s.id);
+    j.str("title", s.title);
+    if (j.included(s.source)) {
+      w.Key("source");
+      w.Uint(s.source - 1);
+    }
+    w.Key("range");
+    j.source_range(s.source, {s.begin, end});
+    w.Key("body_range");
+    j.source_range(s.source, {s.body_begin, end});
+    w.EndObject();
+  }
+  w.EndArray();
   w.Key("statements");
   w.StartObject();
   w.Key("ddl");
