@@ -17,7 +17,7 @@ command:
   uppercase, the quotes are `'` or `"` and must match on the directive's line, white space is
   ASCII (`\s` under `re.ASCII`), and the rest of the line (a comment)
   and its line break are replaced along with the directive. Exception (msm and this server,
-  2026-12): when the selected part is not empty and does not end with `\n` (a file without a
+  2026-12): when the selected part is not empty and does not end with a line break (a file without a
   final line break, a character slice ending inside a line), the directive's line break is
   kept after it, so the next line of the script starts its own line; in the expansion's
   segments it is the script's, at its own offset. A directive on the script's last line,

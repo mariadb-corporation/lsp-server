@@ -241,6 +241,10 @@ TEST(Source_include, final_line_break_kept) {
   // A part that ends a line, and an empty one, add nothing.
   EXPECT_EQ("abcdef\nx\n", expand_sources("SOURCE 'a.sql';\nx\n", "/d", read).text);
   EXPECT_EQ("x\n", expand_sources("SOURCE 'a.sql'[2:2];\nx\n", "/d", read).text);
+  // A lone "\r" is a line break (msm's text mode): after the directive it
+  // is kept, and a part ending with one adds none.
+  EXPECT_EQ("SELECT 2;\rSELECT 3;\r", expand_sources("SOURCE 'ff.sql'[ln2:];\rSELECT 3;\r", "/d", read).text);
+  EXPECT_EQ("abc\rx\n", expand_sources("SOURCE 'cr.sql';\nx\n", "/d", files({{"/d/cr.sql", "abc\r"}})).text);
   // On the last line, without a line break: none.
   EXPECT_EQ("x\nSELECT 2;", expand_sources("x\nSOURCE 'ff.sql'[ln2:];", "/d", read).text);
 }
