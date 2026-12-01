@@ -317,9 +317,10 @@ void add_sections(Outline &out, const Source_expansion &e, const Statement_index
     const auto &inc = e.includes[k];
     if (!inc.read || !done.insert(inc.path).second) continue;
     std::vector<Section> sections;
-    // A whole file that ends in a line break; one without has its last
-    // line joined to the script's next in the expanded text, so a banner
-    // closing the file would be lost there.
+    // A whole file that ends in a line break.  One without has the
+    // directive's line break after it in the expanded text, the script's
+    // (expand_sources), so a banner closing the file would map partly to
+    // the script there.
     if (inc.selected.begin == 0 && inc.selected.end == inc.text.size() &&
         (inc.text.empty() || inc.text.back() == '\n')) {
       sections = std::move(found[k + 1]);

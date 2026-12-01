@@ -425,6 +425,17 @@ Source_expansion expand_sources(std::string_view text, const std::string &base_d
     if (!added.error.empty()) continue;
     const auto source = static_cast<uint32_t>(out.includes.size());
     append(source, added.text, added.selected.begin, added.selected.end);
+    // A selected part that does not end a line keeps the directive's line
+    // break after it, as the script's own (msm's expand_source_directives),
+    // so the next line of the script starts its own line again.  A lone
+    // "\r" is a line break too, as "\n" to msm, which reads in text mode.
+    const Range &line = added.directive.line;
+    const auto is_break = [](char c) { return c == '\n' || c == '\r'; };
+    if (added.selected.end > added.selected.begin && !is_break(added.text[added.selected.end - 1]) &&
+        line.end > line.begin && is_break(text[line.end - 1])) {
+      const bool crlf = text[line.end - 1] == '\n' && line.end - 1 > line.begin && text[line.end - 2] == '\r';
+      append(0, text, crlf ? line.end - 2 : line.end - 1, line.end);
+    }
     const std::string_view selected =
         std::string_view(added.text).substr(added.selected.begin, added.selected.end - added.selected.begin);
     for (auto n : find_source_directives(selected)) {

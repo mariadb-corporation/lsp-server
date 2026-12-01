@@ -321,7 +321,8 @@ outline of such a script holds its own objects and those of the files it include
 context: a section without a `USE` gets the script's schema.
 
 - A directive is a line `SOURCE` (upper case), a path in `'` or `"`, an optional slice and
-  `;`; the rest of the line goes with it. It is matched as text, so also inside a routine
+  `;`; the rest of the line goes with it, and its line break too unless the included part
+  does not end with one (then the line break stays after it). It is matched as text, so also inside a routine
   body or a comment. A relative path is relative to the document's folder (an untitled
   document resolves absolute paths only).
 - The slice selects part of the file: none or `[:]` is the whole file; a bound is a

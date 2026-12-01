@@ -221,6 +221,34 @@ TEST(Source_include, expansion_and_mapping) {
   EXPECT_EQ(text.size(), e.map(static_cast<uint32_t>(e.text.size())).offset);
 }
 
+// A selected part that does not end a line keeps the directive's line
+// break after it (msm's rule): the script's next line starts its own line.
+// The break is the script's, at its own offset.
+TEST(Source_include, final_line_break_kept) {
+  const auto read = files({{"/d/ff.sql", "SELECT 1;\f-- page\nSELECT 2;"}, {"/d/a.sql", "abcdef\n"}});
+  const std::string text = "SOURCE './ff.sql'[ln2:];\nSELECT 3;\n";
+  const auto e = expand_sources(text, "/d", read);
+  EXPECT_EQ("SELECT 2;\nSELECT 3;\n", e.text);
+  const auto at = e.map(static_cast<uint32_t>(e.text.find('\n')));
+  EXPECT_EQ(0u, at.source);
+  EXPECT_EQ(text.find('\n'), at.offset);
+  EXPECT_EQ(2u, Statement_index::build(e.text).statements().size());
+
+  // CRLF: the script's own line break.
+  EXPECT_EQ("SELECT 2;\r\nSELECT 3;\r\n", expand_sources("SOURCE 'ff.sql'[ln2:];\r\nSELECT 3;\r\n", "/d", read).text);
+  // A character slice ending inside a line.
+  EXPECT_EQ("abcd\nx\n", expand_sources("SOURCE 'a.sql'[0:4];\nx\n", "/d", read).text);
+  // A part that ends a line, and an empty one, add nothing.
+  EXPECT_EQ("abcdef\nx\n", expand_sources("SOURCE 'a.sql';\nx\n", "/d", read).text);
+  EXPECT_EQ("x\n", expand_sources("SOURCE 'a.sql'[2:2];\nx\n", "/d", read).text);
+  // A lone "\r" is a line break (msm's text mode): after the directive it
+  // is kept, and a part ending with one adds none.
+  EXPECT_EQ("SELECT 2;\rSELECT 3;\r", expand_sources("SOURCE 'ff.sql'[ln2:];\rSELECT 3;\r", "/d", read).text);
+  EXPECT_EQ("abc\rx\n", expand_sources("SOURCE 'cr.sql';\nx\n", "/d", files({{"/d/cr.sql", "abc\r"}})).text);
+  // On the last line, without a line break: none.
+  EXPECT_EQ("x\nSELECT 2;", expand_sources("x\nSOURCE 'ff.sql'[ln2:];", "/d", read).text);
+}
+
 TEST(Source_include, expansion_errors) {
   const std::string text =
       "SOURCE 'missing.sql';\n"
