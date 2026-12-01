@@ -47,22 +47,17 @@ Outline outline_of(std::string_view sql) { return build_outline(sql, Statement_i
 
 // "<id> <title>|<banner line>|<body start>-<body end>" per section of one
 // file, `sql`: lines 1-based and inclusive, as the shared fixtures write
-// them (tests/fixtures/sections/README.md).  Lines end at `\n` (or `\r\n`),
-// as in the banner grammar: a lone `\r` is text, unlike in the outline
-// JSON's LSP positions.
+// them (tests/fixtures/sections/README.md).  A line ends at "\n", "\r\n" or
+// a lone "\r", in the banner grammar as in LSP positions.
 std::vector<std::string> summary(std::string_view sql, const std::vector<Section> &sections) {
-  auto line = [&](uint32_t at) {  // 1-based
-    return 1 + std::count(sql.begin(), sql.begin() + static_cast<std::ptrdiff_t>(at), '\n');
-  };
+  const Line_map lines(sql);
   std::vector<std::string> out;
   for (size_t k = 0; k < sections.size(); ++k) {
     const Section &s = sections[k];
-    const uint32_t end = section_end(sections, k, sql.size());
-    // The line before the next banner, or the last line (the one the end
-    // is on, unless the file ends with a line break).
-    const auto body_end = end > 0 && sql[end - 1] == '\n' ? line(end) - 1 : line(end);
-    out.push_back(s.id + " " + s.title + "|" + std::to_string(line(s.begin)) + "|" +
-                  std::to_string(line(s.body_begin)) + "-" + std::to_string(body_end));
+    const auto end = lines.position(sql, section_end(sections, k, sql.size()));
+    const uint32_t body_end = end.character == 0 ? end.line : end.line + 1;  // the line before the next banner
+    out.push_back(s.id + " " + s.title + "|" + std::to_string(lines.position(sql, s.begin).line + 1) + "|" +
+                  std::to_string(lines.position(sql, s.body_begin).line + 1) + "-" + std::to_string(body_end));
   }
   return out;
 }
@@ -180,6 +175,15 @@ TEST(Sections, crlf) {
   ASSERT_EQ(1u, o.sections.size());
   EXPECT_EQ("T", o.sections[0].title);
   EXPECT_EQ(sql.find("SELECT"), o.sections[0].body_begin);
+}
+
+// A lone "\r" ends a line: a banner whose lines end with one is a banner,
+// and one whose marker line is followed by an empty line ("\r\r\n") is none.
+TEST(Sections, lone_cr) {
+  EXPECT_EQ((std::vector<std::string>{"140 T|1|4-4"}), sections_of("-- ###\r-- MSM Section 140: T\r-- ###\rSELECT 1;\r"));
+  EXPECT_TRUE(sections_of("-- ###\r\n-- MSM Section 140: T\r\r\n-- ###\r\n").empty());
+  // In a block comment, a line after a lone "\r" is still in it.
+  EXPECT_TRUE(sections_of("/* a\r-- ###\r-- MSM Section 140: T\r-- ###\r*/\r").empty());
 }
 
 // The last banner ends the file, with no line break after it.
