@@ -282,6 +282,20 @@ TEST(Sections, includes) {
       << json;
 }
 
+// An include without a final line break: its banners are found, and so is
+// a banner of the script right after its directive, which starts its own
+// line again (expand_sources keeps the directive's line break).
+TEST(Sections, include_without_final_line_break) {
+  const auto read = test::files({{"/p/inc.sql", "CREATE TABLE i (c INT);\n-- ###\n-- MSM Section 020: In\n-- ###"}});
+  const std::string script = "SOURCE 'inc.sql';\n" + banner("010: After");
+  const auto o = build_outline(expand_sources(script, "/p", read), pool(), Index_options{});
+  ASSERT_EQ(2u, o.sections.size());
+  EXPECT_EQ((std::vector<std::string>{"010 After|2|7-6"}), summary(script, {o.sections[0]}));
+  EXPECT_EQ(0u, o.sections[0].source);
+  EXPECT_EQ("020", o.sections[1].id);
+  EXPECT_EQ(1u, o.sections[1].source);
+}
+
 // The cases msm_plugin shares with the extension and this server
 // (tests/fixtures/sections/, ORIGIN.md there): each script read alone, its
 // sections as "<id> <title>|<banner line>|<body start>-<body end>", lines

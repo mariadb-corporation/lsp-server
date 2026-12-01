@@ -33,7 +33,8 @@ namespace mdbls {
 // The SOURCE directives of MariaDB Schema Management scripts, expanded as
 // msm_plugin's prepare_release does (docs/plans/source-includes.md §1): a
 // line `SOURCE '<path>'[<start>:<end>]; <rest>` is replaced by the part of
-// the file the slice selects.  A text preprocessor: it matches anywhere a
+// the file the slice selects, followed by the line's own line break when
+// that part does not end with one.  A text preprocessor: it matches anywhere a
 // line starts with the directive, in a routine body or a comment too.
 
 struct Source_directive {

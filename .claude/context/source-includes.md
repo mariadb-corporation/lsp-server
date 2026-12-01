@@ -6,6 +6,7 @@ Part of the project context; the index is [../PROJECT_CONTEXT.md](../PROJECT_CON
 
 - **MSM `SOURCE '<path>'[<start>:<end>];` is read as msm_plugin's `prepare_release` expands it**, a text preprocessor, one level deep. The outline of a script holds the included files' objects, folded in its context.
 - **No slice = the whole file, and slices take line numbers `lnN`** (1-based, the end line included, `ln-1` the last). msm left a slice-less directive unexpanded; the user called that a bug. Fixed in mariadb-shell-plugins PR #60, which also made msm's pattern match the server's scan: the path stays on the directive's line, and white space is ASCII (`re.ASCII`). The skill text for it is ai-plugins PR #61, to merge after #60.
+- **A selected part without a final line break keeps the directive's line break after it** (decided on the msm side, 2026-12, mariadb-shell-plugins#157): not for an empty part or a directive on the script's last line without one. In the segments the break is the script's, at its own offset; a CRLF script keeps its own `\r\n` (msm reads in text mode and keeps `\n`; same lines). Before, the part's last line ran into the script's next line, so a statement or banner right after the directive was missed.
 - **The client's `source file` / `\. file` is not supported.**
 - **Outline view:** keep the schema → object tree; an included object names its file in `detail`.
 - **A file both included and listed in `catalogFiles` is folded only through the include.**
