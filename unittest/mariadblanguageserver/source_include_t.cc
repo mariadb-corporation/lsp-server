@@ -33,6 +33,8 @@ namespace mdbls {
 
 namespace {
 
+using test::files;
+
 std::string_view cut(std::string_view text, Range r) { return text.substr(r.begin, r.end - r.begin); }
 
 // The text a slice selects, or "error: ..." for a malformed one.
@@ -40,16 +42,6 @@ std::string sliced(std::string_view text, std::string_view start, std::string_vi
   const auto s = slice_source(text, start, end);
   if (!s.error.empty()) return "error: " + s.error;
   return std::string(cut(text, s.range));
-}
-
-// A reader over files kept in memory.
-Source_reader files(std::map<std::string, std::string> f) {
-  return [f = std::move(f)](const std::string &path, std::string *text) {
-    const auto it = f.find(path);
-    if (it == f.end()) return false;
-    *text = it->second;
-    return true;
-  };
 }
 
 const std::string k_msm_dir = std::string(MDBLS_SQL_FIXTURE_DIR) + "/msm/development";

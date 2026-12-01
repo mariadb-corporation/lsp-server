@@ -150,6 +150,7 @@ const char *to_string(Note_kind kind) {
     case Note_kind::unknown_rest_schema: return "unknown-rest-schema";
     case Note_kind::rest_object_kind: return "rest-object-kind";
     case Note_kind::rest_path_in_use: return "rest-path-in-use";
+    case Note_kind::duplicate_section: return "duplicate-section";
   }
   return "";
 }
@@ -2130,8 +2131,8 @@ std::optional<Origin> Catalog_fold::leading_comments() const {
     const uint32_t above = line_begin(text_, top - 1);
     const std::string_view line = text_.substr(above, top - 1 - above);
     if (!is_comment_line(line)) break;
-    // A run that reaches a section marker (at a line's start, as
-    // schema_edit's msm_section finds it) is the section's banner.
+    // A run that reaches a section marker (is_msm_marker) is the
+    // section's banner.
     if (is_msm_marker(line)) return std::nullopt;
     top = above;
   }

@@ -24,6 +24,7 @@ Members added within format 1 are listed as features: `mariadb-lsp outline --fea
 | `rest_object_details` | a REST object's database object unquoted, data mapping, `PARAMETERS`/`RESULT` and options ([REST object details](#rest-object-details)); `CREATE REST VIEW`/`PROCEDURE`/`FUNCTION IF NOT EXISTS` keeps an object the file created |
 | `rest_settings` | the settings of REST services and schemas ([REST settings](#rest-settings)); `ALTER REST SCHEMA` is applied; services with developers are told apart as MariaDB Shell does |
 | `rest_statements` | `statements` on REST services, schemas, objects and content sets: every statement about each ([REST statements](#rest-statements)) |
+| `sections` | `sections`: the MSM section banners of the file and of each file it includes, and a `duplicate-section` note on a repeated id ([Sections](#sections)) |
 
 ## How the outline is built
 
@@ -82,6 +83,7 @@ removed (`` `root`@`localhost` `` and `root@'localhost'` give `root@localhost`),
 | `schemas` | array of schema | in order of first mention (a statement naming a schema, such as `ALTER TABLE s.t`, `CREATE INDEX ... ON s.t` or `CREATE TABLE ... LIKE s.t`, makes its entry); an undeclared schema holding no objects is left out, whatever its options |
 | `rest` | object | MariaDB REST Service objects |
 | `includes` | array | only when the file has SOURCE directives: one `{file, range, slice, error?}` per directive, in order; `file` is the path as resolved (absolute, `/` separators), `range` the directive, `slice` its `[...]` as written or null, `error` why nothing was included |
+| `sections` | array | the MSM section banners of the file, then those of each file it includes: see [Sections](#sections) |
 | `statements` | object | `ddl`: statements that may change the schema; `applied`: those the fold took (a `USE`, or a `DROP` of an object the file never created, counts; a `CREATE USER` or `USE REST` does not) |
 | `notes` | array | `{kind, applied, source?, start: {line, character}, message}` for statements that were not read, or that refer to a table the file does not create: see [Notes](#notes) |
 
@@ -122,6 +124,7 @@ an included statement where its directive stands):
 | `unknown-rest-service` | `false` | an `ALTER REST SERVICE` names a service the file does not create |
 | `unknown-rest-schema` | `false` | an `ALTER REST SCHEMA` names a schema the file does not create or name |
 | `rest-object-kind` | `false` | a `DROP REST VIEW`, `PROCEDURE` or `FUNCTION` names a path where the file has an object of another kind, where MariaDB Shell fails (with `IF EXISTS`, does nothing); or a `CREATE ... IF NOT EXISTS` of one kind finds an object of another kind there and does nothing, as in the shell; see [REST objects](#rest-objects) |
+| `duplicate-section` | `false` | an MSM section banner whose id an earlier banner of the same file has; the note is on the later banner's first line, see [Sections](#sections) |
 | `rest-path-in-use` | `false` | an `ALTER REST SERVICE` or `SCHEMA ... NEW REQUEST PATH` names the path of another service, or another schema of the service; or a plain `CREATE REST SERVICE`, `SCHEMA`, `CONTENT SET`, `VIEW`, `PROCEDURE` or `FUNCTION` (no `OR REPLACE`, no `IF NOT EXISTS`) names the path of one the file created; in an enabled service, where MariaDB Shell fails ("The request_path is already used by another entity.") |
 
 A kind is never removed or renamed within format 1; new kinds may be added, so a consumer that
@@ -130,6 +133,41 @@ does not know a kind should go by `applied`.
 An object defined in an included file has `source`, its index in `includes`, and its
 `range` and `selection_range` are positions in that file. Objects of the file itself have
 no `source`. An object's members (columns, keys) carry their own `source`.
+
+## Sections
+
+With feature `sections`, `sections` lists the MSM section banners: those of the file, then
+those of each file its `SOURCE` directives include (each file once, read whole, not only the
+slice), each in file order. A banner follows the grammar of msm_plugin's
+`docs/script-format.md`:
+
+```text
+-- ###...                                 "-- ", one or more "#", then only blanks
+-- MSM Section <id>: <title>              <id> exactly three digits; the title may be empty
+-- <description>                          zero or more lines: "--", then a blank or the end of the line
+-- ###...                                 "-- ", one or more "#", then only blanks
+```
+
+Every line starts at column 0 and is a comment on its own: banners are found among the
+comments between statements, so a banner-shaped text in a string literal, or in a routine body
+or any other statement, is not a section (msm's regular expression does find those). The first
+`-- ###` line after the marker line closes the banner, so a description line `-- # note`
+does not. A line ending may be `\n` or `\r\n`; a lone `\r` is text of its line (a title's is trimmed), though
+the ranges, as LSP positions, count it as a line break. The breakout header msm writes (`-- ---...`
+then `-- MSM Section <id>: <title>`) has no `-- ###` lines and is not a section.
+
+| Member | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | the three digits as written (`"010"`) |
+| `title` | string | the rest of the marker line after `<id>:`, trimmed; may be `""` |
+| `source` | number | only for a banner in an included file: its index in `includes` (the first directive of that file) |
+| `range` | range | from the banner's first character to the next banner's first character in the same file, or to the end of the file |
+| `body_range` | range | from the start of the line after the banner's last line to the end of `range` |
+
+The text before the first banner (msm's `license` pseudo-section) is in no section. Ids are
+unique within a file: a banner whose id an earlier banner of the same file has gets a note
+(`duplicate-section`, `applied: false`, `source` when in an included file) and is listed
+nonetheless. The order of ids is not checked: deployment scripts have the template's.
 
 ## Schema
 
@@ -357,7 +395,7 @@ replace its statement without parsing SQL. An entry is:
 | --- | --- | --- |
 | `kind` | string | `create`, `alter`, `use` or `drop` |
 | `range`, `selection_range`, `source` | | the statement (from its first keyword, before its delimiter, without comments) and the item's name in it, as an item's own; `source` for a statement in an included file |
-| `leading_comments` | range \| null | the comment lines right above the statement, with no blank line between, in its file; null when there are none, or when they reach an `-- MSM Section` marker line (they are then the section's banner) |
+| `leading_comments` | range \| null | the comment lines right above the statement, with no blank line between, in its file; null when there are none, or when they reach an MSM section marker line, `-- MSM Section <id>:` at column 0 with a three-digit id (they are then the section's banner, or a breakout header) |
 | `shared` | boolean | the statement is also another item's: `USE REST SERVICE s SCHEMA p` is listed under `s` and under `p` |
 | `auth_apps_only` | boolean | an `ALTER REST SERVICE` whose only clauses are `ADD` / `REMOVE AUTH APP` |
 

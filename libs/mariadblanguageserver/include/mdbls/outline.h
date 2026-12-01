@@ -33,6 +33,25 @@
 
 namespace mdbls {
 
+// An MSM section banner (msm_plugin's docs/script-format.md, outline
+// feature `sections`): offsets in the text of `source`, 0 the script, k
+// includes[k - 1].
+struct Section {
+  std::string id;           // three digits
+  std::string title;        // trimmed; may be empty
+  uint32_t begin = 0;       // the banner's first character
+  uint32_t body_begin = 0;  // the line after the banner's last
+  uint32_t source = 0;
+};
+
+// Where sections[k] ends: the next banner of its file, else the end of
+// that file, `file_size` bytes.
+inline uint32_t section_end(const std::vector<Section> &sections, size_t k, size_t file_size) {
+  return k + 1 < sections.size() && sections[k + 1].source == sections[k].source
+             ? sections[k + 1].begin
+             : static_cast<uint32_t>(file_size);
+}
+
 struct Outline {
   Catalog catalog;
   size_t ddl_statements = 0;  // statements that may change the catalog
@@ -41,6 +60,10 @@ struct Outline {
   // the order of the statements (a note from an include where its
   // directive stands)
   std::vector<Note> notes;
+  // The section banners of the script, then those of each file it
+  // includes (once a file, in the order of includes), each in file order.
+  // A duplicate id within one file gets a note (duplicate_section).
+  std::vector<Section> sections;
   // The SOURCE directives of a document's outline: an origin with source k
   // points into the text of includes[k - 1].
   std::vector<Source_include> includes;

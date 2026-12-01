@@ -25,7 +25,10 @@
 #include <cctype>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
+
+#include "mdbls/source_include.h"
 
 namespace mdbls {
 namespace test {
@@ -44,6 +47,16 @@ inline std::string fixture_param_name(const ::testing::TestParamInfo<std::string
   for (auto &c : name)
     if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
   return name;
+}
+
+// A Source_reader over files kept in memory, by path.
+inline Source_reader files(std::map<std::string, std::string> f) {
+  return [f = std::move(f)](const std::string &path, std::string *text) {
+    const auto it = f.find(path);
+    if (it == f.end()) return false;
+    *text = it->second;
+    return true;
+  };
 }
 
 }  // namespace test

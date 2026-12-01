@@ -188,13 +188,48 @@ inline bool is_comment_line(std::string_view line) {
 
 // The start of an MSM section's marker line: `-- MSM Section 150: ...`.
 inline constexpr std::string_view k_msm_marker = "-- MSM Section ";
-// Whether `line` starts with an MSM section's marker.
-inline bool is_msm_marker(std::string_view line) { return line.starts_with(k_msm_marker); }
+
+// An MSM section's marker line, by the banner grammar of msm_plugin's
+// docs/script-format.md: `-- MSM Section <id>: <title>` at column 0, <id>
+// exactly three digits, the title the rest of the line trimmed (may be
+// empty, so the `:` may end the line).  Also the line of a breakout header,
+// which has no `-- ###` lines around it.
+struct Msm_marker {
+  std::string_view id;
+  std::string_view title;
+};
+inline std::optional<Msm_marker> msm_marker(std::string_view line) {
+  if (!line.starts_with(k_msm_marker)) return std::nullopt;
+  const std::string_view rest = line.substr(k_msm_marker.size());
+  if (rest.size() < 4 || rest[3] != ':') return std::nullopt;
+  for (size_t i = 0; i < 3; ++i) {
+    if (!std::isdigit(static_cast<unsigned char>(rest[i]))) return std::nullopt;
+  }
+  if (rest.size() > 4 && rest[4] != ' ' && rest[4] != '\t' && rest[4] != '\r') return std::nullopt;
+  return Msm_marker{rest.substr(0, 3), trim(rest.substr(4))};
+}
+// Whether `line` (from its column 0) is an MSM section's marker line.
+inline bool is_msm_marker(std::string_view line) { return msm_marker(line).has_value(); }
 
 // The start of the line holding `offset`.
 inline uint32_t line_begin(std::string_view text, uint32_t offset) {
   while (offset > 0 && text[offset - 1] != '\n') --offset;
   return offset;
+}
+
+// The end of the line holding `p`: where its line break (`\n` or `\r\n`)
+// starts.
+inline uint32_t line_end(std::string_view text, uint32_t p) {
+  while (p < text.size() && text[p] != '\n') ++p;
+  if (p < text.size() && p > 0 && text[p - 1] == '\r') --p;
+  return p;
+}
+
+// Past the line break at `p` (which line_end() gave), if there is one.
+inline uint32_t past_line_break(std::string_view text, uint32_t p) {
+  if (p < text.size() && text[p] == '\r') ++p;
+  if (p < text.size() && text[p] == '\n') ++p;
+  return p;
 }
 
 // The blanks the line holding `offset` starts with.
