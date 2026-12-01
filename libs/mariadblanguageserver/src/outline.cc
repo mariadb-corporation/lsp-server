@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <cctype>
 #include <functional>
 #include <optional>
 #include <set>
@@ -72,8 +73,13 @@ bool is_line_comment(std::string_view text, const Statement_index &index, uint32
       p = q + 2;
     } else if (text[p] == '#' || text.substr(p, 2) == "--") {
       p = text.find_first_of("\r\n", p);  // before `at`, which starts a line
-    } else {
+    } else if (std::isspace(static_cast<unsigned char>(text[p]))) {
       ++p;
+    } else {
+      // Text after a lone "\r" that ended a `--` comment: the splitter ends
+      // one at "\n" only, so this "comment" statement holds SQL (a string
+      // or a body, say) in which the line is.
+      return false;
     }
   }
   return p == at;
@@ -337,13 +343,13 @@ void add_sections(Outline &out, const Source_expansion &e, const Statement_index
     const auto &inc = e.includes[k];
     if (!inc.read || !done.insert(inc.path).second) continue;
     std::vector<Section> sections;
-    // A whole file that ends in a line break (a lone "\r" too, as for
-    // expand_sources).  One without has the
-    // directive's line break after it in the expanded text, the script's
+    // A whole file that ends in "\n".  One without has the directive's
+    // line break after it in the expanded text, the script's
     // (expand_sources), so a banner closing the file would map partly to
-    // the script there.
+    // the script there; one ending in a lone "\r" may be followed there by
+    // a script line starting with "\n", the two then one line break.
     if (inc.selected.begin == 0 && inc.selected.end == inc.text.size() &&
-        (inc.text.empty() || is_break(inc.text.back()))) {
+        (inc.text.empty() || inc.text.back() == '\n')) {
       sections = std::move(found[k + 1]);
     } else {
       Index_options io = index_options;

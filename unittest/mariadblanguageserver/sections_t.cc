@@ -184,6 +184,15 @@ TEST(Sections, lone_cr) {
   EXPECT_TRUE(sections_of("-- ###\r\n-- MSM Section 140: T\r\r\n-- ###\r\n").empty());
   // In a block comment, a line after a lone "\r" is still in it.
   EXPECT_TRUE(sections_of("/* a\r-- ###\r-- MSM Section 140: T\r-- ###\r*/\r").empty());
+  // Nor in a string, which the splitter, ending a `--` comment at "\n" only,
+  // keeps in a comment statement.
+  EXPECT_TRUE(sections_of("-- a\rSELECT '\r-- ###\r-- MSM Section 140: T\r-- ###\r';\r").empty());
+  // An include ending in a lone "\r", followed by an empty script line.
+  const auto o = build_outline(expand_sources("SOURCE 'inc.sql';\n\nSELECT 1;\n", "/p",
+                                              test::files({{"/p/inc.sql", "-- ###\r-- MSM Section 140: T\r-- ###\r"}})),
+                               pool(), Index_options{});
+  ASSERT_EQ(1u, o.sections.size());
+  EXPECT_EQ(1u, o.sections[0].source);
 }
 
 // The last banner ends the file, with no line break after it.
