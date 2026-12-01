@@ -152,8 +152,11 @@ Every line starts at column 0 and is a comment on its own: banners are found amo
 comments between statements, so a banner-shaped text in a string literal, or in a routine body
 or any other statement, is not a section (msm's regular expression does find those). The first
 `-- ###` line after the marker line closes the banner, so a description line `-- # note`
-does not. A line ending may be `\n` or `\r\n`; a lone `\r` is text of its line (a title's is trimmed), though
-the ranges, as LSP positions, count it as a line break. The breakout header msm writes (`-- ---...`
+does not. A line ends at `\n`, `\r\n` or a lone `\r`, as in msm (which reads scripts in text mode)
+and in the ranges' LSP positions. Known limit: elsewhere a lone `\r` is no line break, not for
+MariaDB (a `--` comment ends at `\n`), not for a statement's `leading_comments` and not for
+`mariadb-lsp edit`, so in a script with lone `\r` line breaks those may take a banner for a
+statement's comments. No current editor writes lone `\r` line breaks (classic Mac OS did). The breakout header msm writes (`-- ---...`
 then `-- MSM Section <id>: <title>`) has no `-- ###` lines and is not a section.
 
 | Member | Type | Meaning |

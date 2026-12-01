@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <cctype>
 #include <functional>
 #include <optional>
 #include <set>
@@ -34,6 +35,26 @@
 namespace mdbls {
 
 namespace {
+
+// Lines as the banner grammar has them: a line ends at "\n", "\r\n" or a
+// lone "\r" (msm reads scripts in text mode), as in LSP positions.
+bool is_break(char c) { return c == '\n' || c == '\r'; }
+uint32_t banner_line_end(std::string_view text, uint32_t at) {
+  while (at < text.size() && !is_break(text[at])) ++at;
+  return at;
+}
+uint32_t banner_next_line(std::string_view text, uint32_t at) {
+  at = banner_line_end(text, at);
+  if (at == text.size()) return at;
+  return text.substr(at, 2) == "\r\n" ? at + 2 : at + 1;
+}
+// The start of the line above the one starting at `at` (> 0).
+uint32_t banner_line_above(std::string_view text, uint32_t at) {
+  uint32_t p = at - 1;  // its line break
+  if (text[p] == '\n' && p > 0 && text[p - 1] == '\r') --p;
+  while (p > 0 && !is_break(text[p - 1])) --p;
+  return p;
+}
 
 // Whether the line starting at `at` is a `--` comment of a comment-only
 // statement of `index`: not SQL, a string or a statement's body, and not in
@@ -51,9 +72,14 @@ bool is_line_comment(std::string_view text, const Statement_index &index, uint32
       if (q == std::string_view::npos || q + 2 > at) return false;
       p = q + 2;
     } else if (text[p] == '#' || text.substr(p, 2) == "--") {
-      p = text.find('\n', p);  // before `at`, which starts a line
-    } else {
+      p = text.find_first_of("\r\n", p);  // before `at`, which starts a line
+    } else if (std::isspace(static_cast<unsigned char>(text[p]))) {
       ++p;
+    } else {
+      // Text after a lone "\r" that ended a `--` comment: the splitter ends
+      // one at "\n" only, so this "comment" statement holds SQL (a string
+      // or a body, say) in which the line is.
+      return false;
     }
   }
   return p == at;
@@ -80,13 +106,13 @@ bool is_description_line(std::string_view line) {
 // search.
 std::vector<Section> find_sections(std::string_view text, const Statement_index &index) {
   std::vector<Section> out;
-  auto line_at = [&](uint32_t at) { return text.substr(at, line_end(text, at) - at); };
-  auto next = [&](uint32_t at) { return past_line_break(text, line_end(text, at)); };
+  auto line_at = [&](uint32_t at) { return text.substr(at, banner_line_end(text, at) - at); };
+  auto next = [&](uint32_t at) { return banner_next_line(text, at); };
   auto is_comment = [&](uint32_t at) { return at < text.size() && is_line_comment(text, index, at); };
   for (size_t m = text.find(k_msm_marker); m != std::string_view::npos; m = text.find(k_msm_marker, m + 1)) {
     const auto at = static_cast<uint32_t>(m);
-    if (at == 0 || text[at - 1] != '\n') continue;  // not at column 0, or no line above
-    const uint32_t first = line_begin(text, at - 1);
+    if (at == 0 || !is_break(text[at - 1])) continue;  // not at column 0, or no line above
+    const uint32_t first = banner_line_above(text, at);
     if (!out.empty() && first < out.back().body_begin) continue;  // the last line of the one before
     const auto marker = msm_marker(line_at(at));
     if (!marker || !is_hash_rule(line_at(first)) || !is_comment(first) || !is_comment(at)) continue;
@@ -317,10 +343,11 @@ void add_sections(Outline &out, const Source_expansion &e, const Statement_index
     const auto &inc = e.includes[k];
     if (!inc.read || !done.insert(inc.path).second) continue;
     std::vector<Section> sections;
-    // A whole file that ends in a line break.  One without has the
-    // directive's line break after it in the expanded text, the script's
+    // A whole file that ends in "\n".  One without has the directive's
+    // line break after it in the expanded text, the script's
     // (expand_sources), so a banner closing the file would map partly to
-    // the script there.
+    // the script there; one ending in a lone "\r" may be followed there by
+    // a script line starting with "\n", the two then one line break.
     if (inc.selected.begin == 0 && inc.selected.end == inc.text.size() &&
         (inc.text.empty() || inc.text.back() == '\n')) {
       sections = std::move(found[k + 1]);
