@@ -86,7 +86,7 @@ completions snippets (`CONCAT($0)`).
 | `mariadb/outline` | client to server, request | `{textDocument: {uri}}`; the result is the outline JSON of [outline-format.md](outline-format.md), with `file` set to the URI |
 | `mariadb/refreshCatalog` | client to server, request | `{textDocument?: {uri}}`: reads the workspace catalog again, and the catalog of the document's connection (of every connection without `textDocument`), in the background; the result is `null` at once |
 | `mariadb/parseProgress` | server to client, notification | `{uri, version, checked, total, done}` while a large document is checked |
-| `mariadb/dbCall` | server to client, request | `--mcp` only: `{connection, tool, arguments}`, a call of one `db.*` tool of MariaDB Shell's MCP server on the connection URI; the result is the tool's result as the client decoded it, or an error whose `data.permanent` says another call would fail alike (a connection that is not configured). See [MCP mode](#mcp-mode) |
+| `mariadb/dbCall` | server to client, request | `--mcp` only: `{connection, tool, arguments}`, a call of one `db.*` tool of MariaDB Shell's MCP server on the connection URI; the result is the tool's result as the client decoded it, or an error whose `data.permanent` says another call would fail alike (a client or MCP server without the tool). A permanent failure of `db.get_schema_columns` makes the server read tables and views with `db.get_object_details` instead. See [MCP mode](#mcp-mode) |
 | `window/showMessage` | server to client | a connection that cannot be used ("connection not configured", a failed login, an SSH URI outside MCP mode, a URI holding a password), once per connection and message until it is read; a `connection` that is not a URI, which is refused (and never shown as given, since it may hold a password) |
 
 When the client announces `window.workDoneProgress`, a large document's check is also
@@ -459,15 +459,26 @@ the user schemas are stubs. `performance_schema` is left out, as it is in direct
 
 **Details on demand.** A completion, hover or signature help that meets a stub (the
 columns of a table in scope or after `schema.table.`, a routine's parameters) has the
-live catalog read its details, one `db.get_object_details` each, on the catalog's own
-thread, and answers again with them once they are in, or after 3 s without them; no
-thread waits meanwhile, so other requests are answered as usual. A completion answered
-without them is marked incomplete, so the client asks again. A table's details give its columns,
-primary and unique keys (`constraints`), its own foreign keys (the `n:1` `references`), and
-the foreign keys of other tables pointing at it (`1:1` and `1:n`), which are kept on those
+live catalog read its details on the catalog's own thread, and answers again with them
+once they are in, or after 3 s without them; no thread waits meanwhile, so other
+requests are answered as usual. A completion answered without them is marked
+incomplete, so the client asks again.
+
+Tables and views are read with `db.get_schema_columns`, per schema: their columns,
+primary and unique keys and their own foreign keys. A schema the reading listed with at
+most 100 tables and views is read whole, in one call (`limit` 100, further pages with
+`offset` while `has_more_pages` says so), so every table in it knows its foreign keys
+from the first request on. In a bigger schema the tables and views a request needs are
+read by name (`object_names`, at most 100 a call), and the rest of the schema follows in
+the background, 100 a call, whenever no request waits, until the next reading.
+
+When `db.get_schema_columns` fails for good (an MCP server or a client without it), the
+server reads tables and views one `db.get_object_details` call each until the next
+reading, as it reads routines anyway. Those details also give the foreign keys of other
+tables pointing at a table (the `1:1` and `1:n` `references`), which are kept on those
 tables while they are stubs: a table related to one in use ranks as related before it is
-read. Details read stay until the next reading; one that failed is not asked for again
-until then. A call the client does not answer within 120 s fails the reading;
+read. Details read stay until the next reading; one that failed, or that the answer did
+not describe, is not asked for again until then. A call the client does not answer within 120 s fails the reading;
 the retry schedule and `mariadb/refreshCatalog` are as in direct mode, and an error
 marked `permanent` is not retried. Shutting down releases a reading waiting on the
 client.

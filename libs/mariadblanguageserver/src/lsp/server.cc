@@ -1138,8 +1138,10 @@ struct Server::Impl {
     Live_catalog_options o;
     o.secrets = secrets;
     if (options.mcp) {
-      o.fetch = mcp_fetcher();
-      o.fetch_details = mcp_detail_fetcher();
+      // Both run on the catalog's thread.
+      auto state = std::make_shared<Mcp_connection_state>();
+      o.fetch = mcp_fetcher(state);
+      o.fetch_details = mcp_detail_fetcher(state);
     }
     o.refresh_interval = live_interval;
     o.log = [this](const std::string &line) { log(line); };
@@ -1192,22 +1194,30 @@ struct Server::Impl {
     };
   }
 
-  Catalog_fetcher mcp_fetcher() {
-    return [this](const std::string &uri, std::string *error, bool *permanent,
-                  const std::function<bool()> &cancelled) {
-      Mcp_catalog_options mo;
-      mo.cancelled = cancelled;
-      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent, mo);
+  static Mcp_catalog_options mcp_options(const std::shared_ptr<Mcp_connection_state> &state,
+                                         const std::function<bool()> &cancelled) {
+    Mcp_catalog_options mo;
+    mo.cancelled = cancelled;
+    mo.state = state.get();
+    return mo;
+  }
+
+  Catalog_fetcher mcp_fetcher(std::shared_ptr<Mcp_connection_state> state) {
+    return [this, state](const std::string &uri, std::string *error, bool *permanent,
+                         const std::function<bool()> &cancelled) {
+      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent,
+                               mcp_options(state, cancelled));
     };
   }
 
   // Reads the details of stubs through the client, as mcp_fetcher reads
   // the rest.
-  Detail_fetcher mcp_detail_fetcher() {
-    return [this](const std::string &uri, const std::vector<Object_key> &objects,
-                  std::string *error, const std::function<bool()> &cancelled) {
-      Mcp_catalog_options mo;
-      mo.cancelled = cancelled;
+  Detail_fetcher mcp_detail_fetcher(std::shared_ptr<Mcp_connection_state> state) {
+    return [this, state](const std::string &uri, const Catalog *catalog,
+                         const std::vector<Object_key> &objects, std::string *error,
+                         const std::function<bool()> &cancelled) {
+      Mcp_catalog_options mo = mcp_options(state, cancelled);
+      mo.catalog = catalog;
       bool permanent = false;
       return fetch_mcp_details(mcp_tool_caller(uri, cancelled), objects, error, &permanent, mo);
     };

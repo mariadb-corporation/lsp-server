@@ -87,6 +87,29 @@ const std::map<std::string, std::string> k_answers = {
      R"json({"basic":{"schema":"store","name":"price_of","type":"function"},
          "parameters":[{"name":"item","mode":"IN","datatype":"int(11)","parameter_default":null}],
          "returns":"decimal(10,2)"})json"},
+    // The whole schema, as db.get_schema_columns describes it.
+    {"db.get_schema_columns store limit=100",
+     R"json({"schema":"store","has_more_pages":false,"objects":[
+         {"name":"cheap","type":"view","comment":"VIEW","columns":[{"name":"id","datatype":"int(11)"},{"name":"label","datatype":"varchar(40)"}]},
+         {"name":"item","type":"table","comment":"for sale",
+          "columns":[
+            {"name":"id","datatype":"int(11)","not_null":1,"is_primary":1,"is_unique":0,"is_generated":0,"id_generation":"auto_inc","comment":"","column_default":null,"charset":null,"collation":null},
+            {"name":"label","datatype":"varchar(40)","not_null":1,"is_primary":0,"is_unique":1,"is_generated":0,"id_generation":null,"comment":"shown to buyers","column_default":"'none'","charset":"utf8mb4","collation":"utf8mb4_uca1400_ai_ci"},
+            {"name":"price","datatype":"decimal(10,2)","not_null":0,"is_primary":0,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":null,"charset":null,"collation":null}],
+          "keys":[{"name":"PRIMARY","type":"PRIMARY KEY","columns":["id"]},{"name":"label","type":"UNIQUE","columns":["label"]}],
+          "foreign_keys":[]},
+         {"name":"sale","type":"table","comment":"",
+          "columns":[
+            {"name":"id","datatype":"int(11)","not_null":true,"is_primary":1,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":null},
+            {"name":"item_id","datatype":"int(11)","not_null":0,"is_primary":0,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":null},
+            {"name":"qty","datatype":"int(11)","not_null":0,"is_primary":0,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":"1"}],
+          "keys":[{"name":"PRIMARY","type":"PRIMARY KEY","columns":["id"]}],
+          "foreign_keys":[{"name":"sale_ibfk_1","columns":["item_id"],"referenced_schema":"store","referenced_table":"item","referenced_columns":["id"]}]}]})json"},
+    {"db.get_schema_columns store names=sale",
+     R"json({"schema":"store","objects":[
+         {"name":"sale","type":"table","comment":"","columns":[{"name":"id","datatype":"int(11)","not_null":1}],
+          "keys":[{"name":"PRIMARY","type":"PRIMARY KEY","columns":["id"]}],
+          "foreign_keys":[{"name":"sale_ibfk_1","columns":["item_id"],"referenced_schema":"store","referenced_table":"item","referenced_columns":["id"]}]}]})json"},
     {"db.get_object_details store sale_bi trigger",
      R"json({"basic":{"schema":"store","name":"sale_bi","type":"trigger"},
          "details":{"event_manipulation":"INSERT","action_timing":"BEFORE","table_schema":"store","table_name":"sale"}})json"},
@@ -97,6 +120,8 @@ struct Fake_server {
   std::vector<std::string> calls;
   std::string fail_on;  // a call key that fails
   bool permanent = false;
+  bool schema_columns = true;  // false: refused for good, as without the tool
+  std::map<std::string, std::string> extra;  // answers besides k_answers
 
   Tool_caller caller() {
     return [this](std::string_view tool, const std::string &arguments,
@@ -108,7 +133,23 @@ struct Fake_server {
       for (const char *name : {"schema_name", "object_name", "object_type"}) {
         if (args.HasMember(name)) key += std::string(" ") + args[name].GetString();
       }
+      if (args.HasMember("object_names")) {
+        const char *sep = " names=";
+        for (const auto &n : args["object_names"].GetArray()) {
+          key += std::string(sep) + n.GetString();
+          sep = ",";
+        }
+      }
+      if (args.HasMember("limit")) key += " limit=" + std::to_string(args["limit"].GetUint64());
+      if (args.HasMember("offset")) key += " offset=" + std::to_string(args["offset"].GetUint64());
       calls.push_back(key);
+      if (tool == "db.get_schema_columns" && !schema_columns) {
+        return Tool_failure{"the extension does not serve db.get_schema_columns", true};
+      }
+      if (const auto it = extra.find(key); it != extra.end()) {
+        out->Parse(it->second.c_str());
+        return std::nullopt;
+      }
       if (key == fail_on) return Tool_failure{"no such thing", permanent};
       const auto it = k_answers.find(key);
       if (it == k_answers.end()) return Tool_failure{"unexpected call " + key, true};
@@ -118,6 +159,19 @@ struct Fake_server {
     };
   }
 };
+
+// A catalog whose schema `store` has `tables` stub tables.
+std::shared_ptr<const mdbls::Catalog> store_catalog(size_t tables) {
+  mdbls::Schema s;
+  s.name = "store";
+  for (size_t i = 0; i < tables; ++i) {
+    mdbls::Table t;
+    t.name = "t" + std::to_string(i);
+    t.stub = true;
+    s.tables.push_back(t);
+  }
+  return std::make_shared<const mdbls::Catalog>(mdbls::Catalog::from_schemas({s}));
+}
 
 }  // namespace
 
@@ -168,19 +222,27 @@ TEST(Mcp_catalog, a_reading_lists_names_and_leaves_details_for_later) {
   EXPECT_EQ(store->sequences.size(), 1u);
 }
 
-TEST(Mcp_catalog, details_fill_the_stubs_asked_for) {
+TEST(Mcp_catalog, without_schema_columns_details_take_a_call_each) {
   Fake_server server;
+  server.schema_columns = false;
   std::string error;
   bool permanent = true;
-  const auto snap = fetch_mcp_catalog(server.caller(), &error, &permanent);
+  mdbls::Mcp_connection_state state;
+  Mcp_catalog_options options;
+  options.state = &state;
+  const auto snap = fetch_mcp_catalog(server.caller(), &error, &permanent, options);
   ASSERT_TRUE(snap) << error;
+  options.catalog = snap->catalog.get();
   server.calls.clear();
 
   // item only: sale is known to point at it before sale is read.
   auto details = mdbls::fetch_mcp_details(server.caller(), {{"store", "item", "table"}}, &error,
-                                          &permanent);
+                                          &permanent, options);
   ASSERT_TRUE(details) << error;
-  EXPECT_EQ(server.calls, std::vector<std::string>{"db.get_object_details store item table"});
+  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.get_schema_columns store limit=100",
+                                                    "db.get_object_details store item table"}));
+  EXPECT_TRUE(state.no_schema_columns);
+  EXPECT_TRUE(details->fill.empty());
   auto catalog = mdbls::apply_details(*snap->catalog, *details);
   const auto *store = catalog->find("store");
   const auto *item = store->table("item");
@@ -211,14 +273,17 @@ TEST(Mcp_catalog, details_fill_the_stubs_asked_for) {
   EXPECT_EQ(sale->foreign_keys[0].ref_table, "item");
   EXPECT_EQ(sale->foreign_keys[0].ref_columns, std::vector<std::string>{"id"});
 
-  // The rest: sale's own key once, though item pointed it out too.
+  // The rest: sale's own key once, though item pointed it out too.  The
+  // tool is not asked for again.
+  server.calls.clear();
   details = mdbls::fetch_mcp_details(server.caller(),
                                      {{"store", "sale", "table"},
                                       {"store", "cheap", "view"},
                                       {"store", "restock", "procedure"},
                                       {"store", "price_of", "function"}},
-                                     &error, &permanent);
+                                     &error, &permanent, options);
   ASSERT_TRUE(details) << error;
+  for (const auto &call : server.calls) EXPECT_EQ(call.find("db.get_schema_columns"), std::string::npos);
   catalog = mdbls::apply_details(*catalog, *details);
   store = catalog->find("store");
   sale = store->table("sale");
@@ -236,6 +301,111 @@ TEST(Mcp_catalog, details_fill_the_stubs_asked_for) {
   EXPECT_EQ(store->routines[0].parameter_list(), "IN n int(11), OUT done int(11)");
   EXPECT_EQ(store->routines[0].returns, "");
   EXPECT_EQ(store->routines[1].returns, "decimal(10,2)");
+}
+
+TEST(Mcp_catalog, a_small_schema_is_described_whole_in_one_call) {
+  Fake_server server;
+  std::string error;
+  bool permanent = true;
+  mdbls::Mcp_connection_state state;
+  Mcp_catalog_options options;
+  options.state = &state;
+  const auto snap = fetch_mcp_catalog(server.caller(), &error, &permanent, options);
+  ASSERT_TRUE(snap) << error;
+  options.catalog = snap->catalog.get();
+  server.calls.clear();
+
+  auto details = mdbls::fetch_mcp_details(server.caller(),
+                                          {{"store", "item", "table"}, {"store", "restock", "procedure"}},
+                                          &error, &permanent, options);
+  ASSERT_TRUE(details) << error;
+  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.get_schema_columns store limit=100",
+                                                    "db.get_object_details store restock procedure"}));
+  EXPECT_TRUE(details->fill.empty());
+  const auto catalog = mdbls::apply_details(*snap->catalog, *details);
+  const auto *store = catalog->find("store");
+  const auto *item = store->table("item");
+  EXPECT_FALSE(item->stub);
+  ASSERT_EQ(item->columns.size(), 3u);
+  EXPECT_TRUE(item->columns[0].auto_increment);
+  EXPECT_EQ(item->columns[1].collation, "utf8mb4_uca1400_ai_ci");
+  EXPECT_EQ(item->options, (std::vector<std::pair<std::string, std::string>>{{"comment", "for sale"}}));
+  ASSERT_EQ(item->indexes.size(), 2u);
+  EXPECT_EQ(item->indexes[0].kind, "primary");
+  EXPECT_EQ(item->indexes[0].columns(), std::vector<std::string>{"id"});
+  EXPECT_EQ(item->indexes[1].kind, "unique");
+  EXPECT_EQ(item->indexes[1].name, "label");
+  // The others came along.
+  const auto *sale = store->table("sale");
+  EXPECT_FALSE(sale->stub);
+  ASSERT_EQ(sale->foreign_keys.size(), 1u);
+  EXPECT_EQ(sale->foreign_keys[0].name, "sale_ibfk_1");
+  EXPECT_EQ(sale->foreign_keys[0].columns, std::vector<std::string>{"item_id"});
+  EXPECT_EQ(sale->foreign_keys[0].ref_schema, "store");
+  EXPECT_EQ(sale->foreign_keys[0].ref_table, "item");
+  EXPECT_EQ(sale->foreign_keys[0].ref_columns, std::vector<std::string>{"id"});
+  EXPECT_TRUE(sale->options.empty());
+  EXPECT_FALSE(store->view("cheap")->stub);
+  EXPECT_EQ(store->view("cheap")->columns, (std::vector<std::string>{"id", "label"}));
+  EXPECT_FALSE(store->routines[0].stub);
+}
+
+TEST(Mcp_catalog, a_schema_grown_past_a_page_is_read_page_by_page) {
+  Fake_server server;
+  server.extra["db.get_schema_columns store limit=100"] =
+      R"json({"schema":"store","has_more_pages":true,"objects":[{"name":"item","type":"table","columns":[]}]})json";
+  server.extra["db.get_schema_columns store limit=100 offset=100"] =
+      R"json({"schema":"store","has_more_pages":false,"objects":[{"name":"sale","type":"table","columns":[]}]})json";
+  mdbls::Mcp_connection_state state;
+  Mcp_catalog_options options;
+  options.state = &state;
+  const auto store = store_catalog(3);
+  options.catalog = store.get();
+  std::string error;
+  bool permanent = true;
+  const auto details =
+      mdbls::fetch_mcp_details(server.caller(), {{"store", "sale", "table"}}, &error, &permanent, options);
+  ASSERT_TRUE(details) << error;
+  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.get_schema_columns store limit=100",
+                                                    "db.get_schema_columns store limit=100 offset=100"}));
+  EXPECT_EQ(details->tables.size(), 2u);
+}
+
+TEST(Mcp_catalog, a_big_schema_is_described_by_name_and_left_to_fill) {
+  Fake_server server;
+  mdbls::Mcp_connection_state state;
+  Mcp_catalog_options options;
+  options.state = &state;
+  const auto store = store_catalog(mdbls::k_schema_columns_page + 1);
+  options.catalog = store.get();
+  std::string error;
+  bool permanent = true;
+  const auto details =
+      mdbls::fetch_mcp_details(server.caller(), {{"store", "sale", "table"}}, &error, &permanent, options);
+  ASSERT_TRUE(details) << error;
+  EXPECT_EQ(server.calls, std::vector<std::string>{"db.get_schema_columns store names=sale"});
+  ASSERT_EQ(details->tables.size(), 1u);
+  EXPECT_EQ(details->tables[0].second.name, "sale");
+  EXPECT_EQ(details->fill, std::vector<std::string>{"store"});
+  EXPECT_FALSE(state.no_schema_columns);
+}
+
+TEST(Mcp_catalog, a_failure_of_schema_columns_that_may_pass_is_no_fallback) {
+  Fake_server server;
+  server.fail_on = "db.get_schema_columns store limit=100";
+  server.permanent = false;
+  mdbls::Mcp_connection_state state;
+  Mcp_catalog_options options;
+  options.state = &state;
+  const auto store = store_catalog(3);
+  options.catalog = store.get();
+  std::string error;
+  bool permanent = true;
+  EXPECT_FALSE(mdbls::fetch_mcp_details(server.caller(), {{"store", "item", "table"}}, &error, &permanent, options));
+  EXPECT_EQ(error, "db.get_schema_columns: no such thing");
+  EXPECT_FALSE(permanent);
+  EXPECT_FALSE(state.no_schema_columns);
+  EXPECT_EQ(server.calls.size(), 1u);
 }
 
 TEST(Mcp_catalog, a_failed_call_ends_the_reading_with_its_reason) {

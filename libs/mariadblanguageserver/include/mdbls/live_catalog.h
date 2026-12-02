@@ -95,15 +95,19 @@ struct Catalog_details {
   // table they belong to.  Kept on those tables while they are stubs, so a
   // table related to one in use is known as related before it is read.
   std::vector<std::tuple<std::string, std::string, Foreign_key>> incoming;
+  // Schemas whose other stub tables and views are worth reading too, in
+  // the background, when nothing else waits.
+  std::vector<std::string> fill;
 };
 
 // `catalog` with the stubs `details` describes filled in.
 std::shared_ptr<const Catalog> apply_details(const Catalog &catalog, const Catalog_details &details);
 
-// Reads the details of stubs; as Catalog_fetcher.
+// Reads the details of stubs of `catalog` (the current snapshot's, may be
+// null); as Catalog_fetcher.
 using Detail_fetcher = std::function<std::optional<Catalog_details>(
-    const std::string &uri, const std::vector<Object_key> &objects, std::string *error,
-    const std::function<bool()> &cancelled)>;
+    const std::string &uri, const Catalog *catalog, const std::vector<Object_key> &objects,
+    std::string *error, const std::function<bool()> &cancelled)>;
 
 struct Live_catalog_options {
   // With `fetch`: reads the details of stubs when a request asks.
@@ -134,6 +138,9 @@ struct Live_catalog_options {
 // lock the account, max_password_errors), only on refresh().
 class Live_catalog {
  public:
+  // The most stubs one background fill asks the detail fetcher for.
+  static constexpr size_t k_fill_batch = 100;
+
   // `on_update` runs on the background thread after each attempt, success
   // or not.
   Live_catalog(std::string uri, Live_catalog_options options,
@@ -152,8 +159,11 @@ class Live_catalog {
   // catalog's thread and calls `done` there once they are in snapshot(),
   // failed or were not needed, or the catalog is going away.  False, and
   // `done` is never called, when there is no detail fetcher or nothing to
-  // ask.  Objects that failed are not asked for again until the catalog is
-  // read again.
+  // ask.  Objects that failed, or that the fetcher did not describe, are
+  // not asked for again until the catalog is read again.  The stub tables
+  // and views of the schemas the details name to fill
+  // (Catalog_details::fill) are read after, k_fill_batch at a time, while
+  // nothing else waits, until the next reading.
   bool request_details(const std::set<Object_key> &objects, std::function<void()> done);
   // request_details(), waiting up to `wait`: true when the details came in
   // time, false when they come later, not at all, or cannot be asked for.
@@ -180,6 +190,11 @@ class Live_catalog {
     std::function<void()> done;
   };
   void read_details(std::vector<Detail_request> requests);
+  // Reads `wanted` (stubs not failed), into the snapshot; `background`
+  // for a batch of the fill, which nobody waits for.
+  void fetch_details(const std::set<Object_key> &wanted, bool background = false);
+  // The next stubs to fill, of one schema; taken out of m_fill.
+  std::set<Object_key> next_fill();
 
   const std::string m_uri;
   std::string m_normalized;
@@ -195,6 +210,7 @@ class Live_catalog {
   Secret_store_options m_secrets;   // m_options.secrets until set
   std::vector<Detail_request> m_detail_requests;
   std::set<Object_key> m_details_failed;  // since the last reading
+  std::set<Object_key> m_fill;            // read when nothing else waits
   std::shared_ptr<const Live_snapshot> m_snapshot;
   std::string m_error;
   uint64_t m_attempts = 0;
