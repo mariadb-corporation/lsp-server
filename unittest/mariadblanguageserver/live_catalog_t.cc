@@ -24,6 +24,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include "mdbls/live_catalog.h"
@@ -144,6 +145,49 @@ TEST(Live_catalog_details, a_failure_is_not_asked_for_again) {
   for (int i = 0; i < 500 && lc.attempts() < 2; ++i) std::this_thread::sleep_for(10ms);
   EXPECT_TRUE(lc.details({{"shop", "orders", "table"}}, 5s));
   EXPECT_EQ(fetches, 2);
+}
+
+TEST(Live_catalog_details, a_schema_to_fill_is_read_in_the_background) {
+  std::mutex mutex;
+  std::vector<std::vector<Object_key>> asked;
+  Live_catalog_options o;
+  o.fetch = stub_reading;
+  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &objects, std::string *,
+                        const std::function<bool()> &) -> std::optional<Catalog_details> {
+    {
+      std::lock_guard lock(mutex);
+      asked.push_back(objects);
+    }
+    auto d = table_details(objects);
+    d.fill.push_back("shop");
+    return d;
+  };
+  Live_catalog lc("mariadb://u@h:1", o);
+  ASSERT_TRUE(first_snapshot(lc));
+  EXPECT_TRUE(lc.details({{"shop", "customer", "table"}}, 5s));
+  // orders follows without being asked for, once.
+  for (int i = 0; i < 500 && table(lc.snapshot(), "orders")->stub; ++i) std::this_thread::sleep_for(10ms);
+  EXPECT_FALSE(table(lc.snapshot(), "orders")->stub);
+  std::this_thread::sleep_for(50ms);
+  std::lock_guard lock(mutex);
+  EXPECT_EQ(asked, (std::vector<std::vector<Object_key>>{{{"shop", "customer", "table"}},
+                                                         {{"shop", "orders", "table"}}}));
+}
+
+TEST(Live_catalog_details, what_the_fetcher_did_not_describe_is_not_asked_for_again) {
+  std::atomic<int> fetches{0};
+  Live_catalog_options o;
+  o.fetch = stub_reading;
+  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &, std::string *,
+                        const std::function<bool()> &) -> std::optional<Catalog_details> {
+    ++fetches;
+    return Catalog_details{};  // dropped since the reading
+  };
+  Live_catalog lc("mariadb://u@h:1", o);
+  ASSERT_TRUE(first_snapshot(lc));
+  EXPECT_TRUE(lc.details({{"shop", "orders", "table"}}, 5s));
+  EXPECT_TRUE(lc.details({{"shop", "orders", "table"}}, 5s));
+  EXPECT_EQ(fetches, 1);
 }
 
 TEST(Live_catalog_details, slow_details_arrive_after_the_wait) {
