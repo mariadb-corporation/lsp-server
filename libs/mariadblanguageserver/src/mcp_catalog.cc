@@ -17,10 +17,8 @@
 
 #include "mdbls/mcp_catalog.h"
 
-#include <algorithm>
 #include <chrono>
 #include <iterator>
-#include <limits>
 #include <map>
 #include <utility>
 #include <vector>
@@ -204,13 +202,8 @@ struct Reading {
   // db.get_schema_columns: the whole schema when it is small, else those
   // named, with the schema left to fill.
   bool schema_objects(const std::string &schema, const std::vector<Object_key> &keys, Catalog_details &out) {
-    size_t listed = std::numeric_limits<size_t>::max();  // unknown: by name
-    if (options.state != nullptr) {
-      if (const auto it = options.state->objects.find(schema); it != options.state->objects.end()) {
-        listed = it->second;
-      }
-    }
-    if (listed <= k_schema_columns_page) {
+    const Schema *sc = options.catalog != nullptr ? options.catalog->find(schema) : nullptr;
+    if (sc != nullptr && sc->tables.size() + sc->views.size() <= k_schema_columns_page) {
       // A schema grown since the reading takes more pages.
       bool more = true;
       for (size_t offset = 0; more; offset += k_schema_columns_page) {
@@ -218,10 +211,9 @@ struct Reading {
       }
       return true;
     }
+    // Tables and views share their names: no name twice.
     std::vector<std::string> names;
-    for (const auto &k : keys) {
-      if (std::find(names.begin(), names.end(), k.name) == names.end()) names.push_back(k.name);
-    }
+    for (const auto &k : keys) names.push_back(k.name);
     for (size_t i = 0; i < names.size(); i += k_schema_columns_page) {
       const std::vector<std::string> page(names.begin() + static_cast<std::ptrdiff_t>(i),
                                           names.begin() + static_cast<std::ptrdiff_t>(
@@ -253,14 +245,20 @@ void read_columns(const Json &details, Table *table, View *view) {
   }
 }
 
+// "primary" or "unique" for a key's type as the tools report it ("PRIMARY
+// KEY", "UNIQUE"), "" for others.
+std::string key_kind(const Json &o, const char *key) {
+  const std::string type = upper(text(o, key));
+  return type == "PRIMARY KEY" ? "primary" : type == "UNIQUE" ? "unique" : "";
+}
+
 // The primary key and the unique keys: one row per constrained column,
 // in constraint order.  Foreign keys come from the references.
 void read_constraints(const Json &details, Table &t) {
   const Json *rows = member(details, "constraints");
   if (rows == nullptr || !rows->IsArray()) return;
   for (const auto &r : rows->GetArray()) {
-    const std::string type = upper(text(r, "constraint_type"));
-    const std::string kind = type == "PRIMARY KEY" ? "primary" : type == "UNIQUE" ? "unique" : "";
+    const std::string kind = key_kind(r, "constraint_type");
     if (kind.empty()) continue;
     const std::string name = text(r, "constraint_name");
     if (t.indexes.empty() || t.indexes.back().name != name || t.indexes.back().kind != kind) {
@@ -349,8 +347,7 @@ void read_schema_object(const Json &o, const std::string &schema, Catalog_detail
   read_columns(o, &t, nullptr);
   if (const Json *keys = member(o, "keys"); keys != nullptr && keys->IsArray()) {
     for (const auto &k : keys->GetArray()) {
-      const std::string type = upper(text(k, "type"));
-      const std::string kind = type == "PRIMARY KEY" ? "primary" : type == "UNIQUE" ? "unique" : "";
+      const std::string kind = key_kind(k, "type");
       if (kind.empty()) continue;
       Index ix;
       ix.name = text(k, "name");
@@ -379,7 +376,6 @@ std::optional<Live_snapshot> fetch_mcp_catalog(const Tool_caller &call, std::str
                                                bool *permanent,
                                                const Mcp_catalog_options &options) {
   Reading reading{call, options, {}, false};
-  if (options.state != nullptr) *options.state = {};
   auto fail = [&]() -> std::optional<Live_snapshot> {
     if (error != nullptr) *error = reading.error;
     if (permanent != nullptr) *permanent = reading.permanent;
@@ -432,7 +428,6 @@ std::optional<Live_snapshot> fetch_mcp_catalog(const Tool_caller &call, std::str
       b.view_index[{listed.name, v.name}] = {si, sc.views.size()};
       sc.views.push_back(std::move(v));
     }
-    if (options.state != nullptr) options.state->objects[listed.name] = sc.tables.size() + sc.views.size();
     if (!listed.user) continue;
 
     // Names only: the details are read when a request needs them.
@@ -466,6 +461,7 @@ std::optional<Live_snapshot> fetch_mcp_catalog(const Tool_caller &call, std::str
   }
   snap.catalog = std::make_shared<const Catalog>(Catalog::from_schemas(std::move(b.schemas)));
   snap.fetched = std::chrono::system_clock::now();
+  if (options.state != nullptr) *options.state = {};
   return snap;
 }
 
@@ -502,7 +498,8 @@ std::optional<Catalog_details> fetch_mcp_details(const Tool_caller &call,
         std::move(got.fill.begin(), got.fill.end(), std::back_inserter(out.fill));
         continue;
       }
-      if (!reading.permanent || reading.error.rfind("db.get_schema_columns:", 0) != 0) return fail();
+      // Only db.get_schema_columns was called: failing for good, it is not there.
+      if (!reading.permanent) return fail();
       // No such tool here: one call per object from now on.
       no_schema_columns = true;
       if (options.state != nullptr) options.state->no_schema_columns = true;

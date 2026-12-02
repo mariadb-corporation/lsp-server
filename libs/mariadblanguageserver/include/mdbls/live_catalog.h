@@ -103,10 +103,11 @@ struct Catalog_details {
 // `catalog` with the stubs `details` describes filled in.
 std::shared_ptr<const Catalog> apply_details(const Catalog &catalog, const Catalog_details &details);
 
-// Reads the details of stubs; as Catalog_fetcher.
+// Reads the details of stubs of `catalog` (the current snapshot's, may be
+// null); as Catalog_fetcher.
 using Detail_fetcher = std::function<std::optional<Catalog_details>(
-    const std::string &uri, const std::vector<Object_key> &objects, std::string *error,
-    const std::function<bool()> &cancelled)>;
+    const std::string &uri, const Catalog *catalog, const std::vector<Object_key> &objects,
+    std::string *error, const std::function<bool()> &cancelled)>;
 
 struct Live_catalog_options {
   // With `fetch`: reads the details of stubs when a request asks.
@@ -189,8 +190,9 @@ class Live_catalog {
     std::function<void()> done;
   };
   void read_details(std::vector<Detail_request> requests);
-  // Reads `wanted` (stubs not failed), into the snapshot.
-  void fetch_details(const std::set<Object_key> &wanted);
+  // Reads `wanted` (stubs not failed), into the snapshot; `background`
+  // for a batch of the fill, which nobody waits for.
+  void fetch_details(const std::set<Object_key> &wanted, bool background = false);
   // The next stubs to fill, of one schema; taken out of m_fill.
   std::set<Object_key> next_fill();
 

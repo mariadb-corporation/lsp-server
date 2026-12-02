@@ -23,7 +23,6 @@
 // does, the tool calls made by its client, which has the MCP server.
 
 #include <functional>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,24 +45,24 @@ struct Tool_failure {
 using Tool_caller = std::function<std::optional<Tool_failure>(
     std::string_view tool, const std::string &arguments_json, rapidjson::Document *result)>;
 
-// What the readings of one connection learn for the calls after them.
-// Used on the live catalog's thread only.
+// What the calls of one connection learn for those after them.  Used on
+// the live catalog's thread only.
 struct Mcp_connection_state {
   // A db.get_schema_columns call failed for good: an MCP server or client
   // without the tool.  Tables and views are then read one
-  // db.get_object_details call each.  Asked again after the next reading.
+  // db.get_object_details call each.  Cleared by the next reading.
   bool no_schema_columns = false;
-  // The number of tables and views of each schema, as the last reading
-  // listed them.
-  std::map<std::string, size_t> objects;
 };
 
 struct Mcp_catalog_options {
   // Asked between tool calls: true gives up the reading.
   std::function<bool()> cancelled;
   // Kept across the readings and detail calls of one connection; may be
-  // null, which reads the tables and views asked for by name.
+  // null.
   Mcp_connection_state *state = nullptr;
+  // fetch_mcp_details: the catalog the stubs are of, which tells how many
+  // tables and views each schema has; null reads them by name.
+  const Catalog *catalog = nullptr;
 };
 
 // The most tables and views one db.get_schema_columns call describes: a
@@ -79,7 +78,8 @@ constexpr size_t k_schema_columns_page = 100;
 // each, made when a request first needs them (fetch_mcp_details).  System
 // schemas list their tables and views by name only.  performance_schema is
 // left out, as the direct reader leaves it out.  nullopt, with `error` and
-// `permanent` set, on the first call that fails.  Resets `options.state`.
+// `permanent` set, on the first call that fails.  Clears `options.state`
+// when it succeeds.
 std::optional<Live_snapshot> fetch_mcp_catalog(const Tool_caller &call, std::string *error,
                                                bool *permanent,
                                                const Mcp_catalog_options &options = {});
@@ -89,7 +89,7 @@ std::optional<Live_snapshot> fetch_mcp_catalog(const Tool_caller &call, std::str
 // type.
 //
 // Tables and views come from db.get_schema_columns, per schema: the whole
-// schema, in pages of k_schema_columns_page, when the last reading listed
+// schema, in pages of k_schema_columns_page, when `options.catalog` holds
 // no more objects in it than that; otherwise those asked for by name, with
 // the schema named in Catalog_details::fill so the rest is read in the
 // background.  Without the tool (a call fails for good; noted in

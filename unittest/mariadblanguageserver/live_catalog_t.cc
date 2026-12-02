@@ -100,7 +100,7 @@ TEST(Live_catalog_details, read_once_when_asked) {
   std::vector<Object_key> asked;
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &objects, std::string *,
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects, std::string *,
                         const std::function<bool()> &) -> std::optional<Catalog_details> {
     ++fetches;
     asked = objects;
@@ -128,7 +128,7 @@ TEST(Live_catalog_details, a_failure_is_not_asked_for_again) {
   std::atomic<int> fetches{0};
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &, std::string *error,
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &, std::string *error,
                         const std::function<bool()> &) -> std::optional<Catalog_details> {
     ++fetches;
     *error = "gone";
@@ -152,7 +152,7 @@ TEST(Live_catalog_details, a_schema_to_fill_is_read_in_the_background) {
   std::vector<std::vector<Object_key>> asked;
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &objects, std::string *,
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects, std::string *,
                         const std::function<bool()> &) -> std::optional<Catalog_details> {
     {
       std::lock_guard lock(mutex);
@@ -174,11 +174,47 @@ TEST(Live_catalog_details, a_schema_to_fill_is_read_in_the_background) {
                                                          {{"shop", "orders", "table"}}}));
 }
 
+TEST(Live_catalog_details, a_failed_fill_does_not_keep_a_request_from_asking) {
+  std::mutex mutex;
+  std::vector<std::vector<Object_key>> asked;
+  Live_catalog_options o;
+  o.fetch = stub_reading;
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects,
+                        std::string *error, const std::function<bool()> &) -> std::optional<Catalog_details> {
+    size_t n;
+    {
+      std::lock_guard lock(mutex);
+      asked.push_back(objects);
+      n = asked.size();
+    }
+    // The background batch (the second call) fails.
+    if (n == 2) {
+      *error = "timed out";
+      return std::nullopt;
+    }
+    auto d = table_details(objects);
+    d.fill.push_back("shop");
+    return d;
+  };
+  Live_catalog lc("mariadb://u@h:1", o);
+  ASSERT_TRUE(first_snapshot(lc));
+  EXPECT_TRUE(lc.details({{"shop", "customer", "table"}}, 5s));
+  for (int i = 0; i < 500; ++i) {
+    {
+      std::lock_guard lock(mutex);
+      if (asked.size() >= 2) break;
+    }
+    std::this_thread::sleep_for(10ms);
+  }
+  EXPECT_TRUE(lc.details({{"shop", "orders", "table"}}, 5s));
+  EXPECT_FALSE(table(lc.snapshot(), "orders")->stub);
+}
+
 TEST(Live_catalog_details, what_the_fetcher_did_not_describe_is_not_asked_for_again) {
   std::atomic<int> fetches{0};
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &, std::string *,
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &, std::string *,
                         const std::function<bool()> &) -> std::optional<Catalog_details> {
     ++fetches;
     return Catalog_details{};  // dropped since the reading
@@ -193,7 +229,7 @@ TEST(Live_catalog_details, what_the_fetcher_did_not_describe_is_not_asked_for_ag
 TEST(Live_catalog_details, slow_details_arrive_after_the_wait) {
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &objects, std::string *,
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects, std::string *,
                         const std::function<bool()> &) -> std::optional<Catalog_details> {
     std::this_thread::sleep_for(300ms);
     return table_details(objects);
@@ -210,7 +246,7 @@ TEST(Live_catalog_details, slow_details_arrive_after_the_wait) {
 TEST(Live_catalog_details, a_request_is_called_back_when_they_are_in) {
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &objects, std::string *,
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects, std::string *,
                         const std::function<bool()> &) -> std::optional<Catalog_details> {
     std::this_thread::sleep_for(50ms);
     return table_details(objects);
@@ -239,7 +275,7 @@ TEST(Live_catalog_details, shutting_down_lets_a_waiting_request_go) {
   std::atomic<bool> entered{false};
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const std::vector<Object_key> &objects, std::string *,
+  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects, std::string *,
                         const std::function<bool()> &cancelled) -> std::optional<Catalog_details> {
     entered = true;
     while (!cancelled()) std::this_thread::sleep_for(5ms);

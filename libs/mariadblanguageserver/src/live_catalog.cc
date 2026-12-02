@@ -381,6 +381,7 @@ std::shared_ptr<const Catalog> apply_details(const Catalog &catalog,
       if (iequals(v.name, view.name)) {
         v = view;
         v.stub = false;
+        break;
       }
     }
   }
@@ -482,45 +483,72 @@ void Live_catalog::read_details(std::vector<Detail_request> requests) {
   for (auto &r : requests) r.done();
 }
 
-void Live_catalog::fetch_details(const std::set<Object_key> &asked) {
+void Live_catalog::fetch_details(const std::set<Object_key> &asked, bool background) {
+  // The rest of schema `s` is not read in the background.  Under m_mutex.
+  const auto drop_fill = [this](const std::string &s) {
+    m_fill.erase(m_fill.lower_bound({s, "", ""}), m_fill.lower_bound({s + '\0', "", ""}));
+  };
   // Only those still stubs.
   std::set<Object_key> wanted = asked;
   const auto snap = snapshot();
-  if (snap && snap->catalog) {
-    std::erase_if(wanted, [&](const Object_key &o) { return !is_stub(*snap->catalog, o); });
+  const Catalog *catalog = snap ? snap->catalog.get() : nullptr;
+  if (catalog != nullptr) {
+    std::erase_if(wanted, [&](const Object_key &o) { return !is_stub(*catalog, o); });
   }
   if (wanted.empty()) return;
   std::string error;
   const auto details = m_options.fetch_details(
-      m_uri, std::vector<Object_key>(wanted.begin(), wanted.end()), &error, [this] {
+      m_uri, catalog, std::vector<Object_key>(wanted.begin(), wanted.end()), &error, [this] {
         std::lock_guard lock(m_mutex);
         return m_stop;
       });
   if (!details) {
     if (m_options.log) m_options.log("live catalog " + m_normalized + ": details: " + error);
     std::lock_guard lock(m_mutex);
-    m_details_failed.insert(wanted.begin(), wanted.end());
+    // A background batch nobody asked for does not keep a request from
+    // asking for its objects.
+    if (!background) m_details_failed.insert(wanted.begin(), wanted.end());
     // Nor the rest of their schemas in the background.
-    std::erase_if(m_fill, [&](const Object_key &o) {
-      return std::any_of(wanted.begin(), wanted.end(), [&](const Object_key &w) { return w.schema == o.schema; });
-    });
+    for (const auto &o : wanted) drop_fill(o.schema);
     return;
   }
   // Into the snapshot of now: a reading may have replaced the one the
-  // stubs were found in.
+  // stubs were found in.  The catalog is copied outside the lock, which
+  // requests take for snapshot().
+  std::shared_ptr<const Live_snapshot> base = snapshot();
+  for (;;) {
+    if (!base || !base->catalog) return;
+    auto next = std::make_shared<Live_snapshot>(*base);
+    next->catalog = apply_details(*base->catalog, *details);
+    std::lock_guard lock(m_mutex);
+    if (m_snapshot != base) {
+      base = m_snapshot;
+      continue;
+    }
+    m_snapshot = std::move(next);
+    break;
+  }
   std::lock_guard lock(m_mutex);
-  if (!m_snapshot || !m_snapshot->catalog) return;
-  auto next = std::make_shared<Live_snapshot>(*m_snapshot);
-  next->catalog = apply_details(*m_snapshot->catalog, *details);
-  m_snapshot = std::move(next);
-  const Catalog &catalog = *m_snapshot->catalog;
+  const Catalog &now = *m_snapshot->catalog;
   // Asked for but not described (gone since the reading): not again.
   for (const auto &o : wanted) {
-    if (is_stub(catalog, o)) m_details_failed.insert(o);
+    if (is_stub(now, o)) m_details_failed.insert(o);
+  }
+  // Tables and views of a schema the answer did not name to fill (read
+  // one call each now, without db.get_schema_columns): no more of it in
+  // the background.
+  for (const auto &o : wanted) {
+    if (o.type != "table" && o.type != "view") continue;
+    const bool named = std::any_of(details->fill.begin(), details->fill.end(),
+                                   [&](const std::string &f) { return iequals(f, o.schema); });
+    if (!named) drop_fill(o.schema);
   }
   for (const auto &name : details->fill) {
-    const Schema *sc = catalog.find(name);
+    const Schema *sc = now.find(name);
     if (sc == nullptr) continue;
+    // Queued already: a batch of the fill names its schema again.
+    const auto queued = m_fill.lower_bound({sc->name, "", ""});
+    if (queued != m_fill.end() && queued->schema == sc->name) continue;
     const auto add = [&](const Object_key &o) {
       if (m_details_failed.count(o) == 0) m_fill.insert(o);
     };
@@ -610,37 +638,40 @@ void Live_catalog::run() {
   for (;;) {
     {
       std::unique_lock lock(m_mutex);
-      bool due = false;  // the refresh interval or a retry's time came
-      while (!m_stop && !m_wanted && m_detail_requests.empty() && m_fill.empty()) {
+      for (;;) {
+        // Also while requests or the fill keep the loop from waiting.
         if (m_reschedule) {
           m_reschedule = false;
           // After a failure the retry keeps its back-off.
           if (last_success) next = after(*last_success, m_interval);
         }
+        if (m_stop || m_wanted || !m_detail_requests.empty() || !m_fill.empty()) break;
         if (next == Clock::time_point::max()) {
           m_cv.wait(lock);
         } else if (m_cv.wait_until(lock, next) == std::cv_status::timeout) {
-          due = true;
           break;
         }
       }
       if (m_stop) return;
-      // Filling kept the loop from waiting for the time.
-      if (!due && next != Clock::time_point::max() && Clock::now() >= next) due = true;
+      // The refresh interval or a retry's time came (also while filling,
+      // which keeps the loop from waiting).  Waiting requests are answered
+      // first.
+      const bool due = m_detail_requests.empty() && next != Clock::time_point::max() &&
+                       Clock::now() >= next;
       asked = m_wanted;
       if (asked) unconfigured = 0;
       if (!m_wanted && !due) {
         // Only details were asked for, or are to be filled in: the
         // schedule stays as it is.  Requests come first.
-        auto requests = std::move(m_detail_requests);
-        m_detail_requests.clear();
-        std::set<Object_key> fill;
-        if (requests.empty()) fill = next_fill();
-        lock.unlock();
-        if (!requests.empty()) {
+        if (!m_detail_requests.empty()) {
+          auto requests = std::move(m_detail_requests);
+          m_detail_requests.clear();
+          lock.unlock();
           read_details(std::move(requests));
         } else {
-          fetch_details(fill);
+          const auto fill = next_fill();
+          lock.unlock();
+          fetch_details(fill, true);
         }
         continue;
       }

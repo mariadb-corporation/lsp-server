@@ -1194,24 +1194,30 @@ struct Server::Impl {
     };
   }
 
+  static Mcp_catalog_options mcp_options(const std::shared_ptr<Mcp_connection_state> &state,
+                                         const std::function<bool()> &cancelled) {
+    Mcp_catalog_options mo;
+    mo.cancelled = cancelled;
+    mo.state = state.get();
+    return mo;
+  }
+
   Catalog_fetcher mcp_fetcher(std::shared_ptr<Mcp_connection_state> state) {
     return [this, state](const std::string &uri, std::string *error, bool *permanent,
                          const std::function<bool()> &cancelled) {
-      Mcp_catalog_options mo;
-      mo.cancelled = cancelled;
-      mo.state = state.get();
-      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent, mo);
+      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent,
+                               mcp_options(state, cancelled));
     };
   }
 
   // Reads the details of stubs through the client, as mcp_fetcher reads
   // the rest.
   Detail_fetcher mcp_detail_fetcher(std::shared_ptr<Mcp_connection_state> state) {
-    return [this, state](const std::string &uri, const std::vector<Object_key> &objects,
-                         std::string *error, const std::function<bool()> &cancelled) {
-      Mcp_catalog_options mo;
-      mo.cancelled = cancelled;
-      mo.state = state.get();
+    return [this, state](const std::string &uri, const Catalog *catalog,
+                         const std::vector<Object_key> &objects, std::string *error,
+                         const std::function<bool()> &cancelled) {
+      Mcp_catalog_options mo = mcp_options(state, cancelled);
+      mo.catalog = catalog;
       bool permanent = false;
       return fetch_mcp_details(mcp_tool_caller(uri, cancelled), objects, error, &permanent, mo);
     };

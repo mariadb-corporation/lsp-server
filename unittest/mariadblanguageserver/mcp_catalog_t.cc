@@ -134,9 +134,10 @@ struct Fake_server {
         if (args.HasMember(name)) key += std::string(" ") + args[name].GetString();
       }
       if (args.HasMember("object_names")) {
-        key += " names=";
+        const char *sep = " names=";
         for (const auto &n : args["object_names"].GetArray()) {
-          key += std::string(key.back() == '=' ? "" : ",") + n.GetString();
+          key += std::string(sep) + n.GetString();
+          sep = ",";
         }
       }
       if (args.HasMember("limit")) key += " limit=" + std::to_string(args["limit"].GetUint64());
@@ -158,6 +159,19 @@ struct Fake_server {
     };
   }
 };
+
+// A catalog whose schema `store` has `tables` stub tables.
+std::shared_ptr<const mdbls::Catalog> store_catalog(size_t tables) {
+  mdbls::Schema s;
+  s.name = "store";
+  for (size_t i = 0; i < tables; ++i) {
+    mdbls::Table t;
+    t.name = "t" + std::to_string(i);
+    t.stub = true;
+    s.tables.push_back(t);
+  }
+  return std::make_shared<const mdbls::Catalog>(mdbls::Catalog::from_schemas({s}));
+}
 
 }  // namespace
 
@@ -218,6 +232,7 @@ TEST(Mcp_catalog, without_schema_columns_details_take_a_call_each) {
   options.state = &state;
   const auto snap = fetch_mcp_catalog(server.caller(), &error, &permanent, options);
   ASSERT_TRUE(snap) << error;
+  options.catalog = snap->catalog.get();
   server.calls.clear();
 
   // item only: sale is known to point at it before sale is read.
@@ -297,7 +312,7 @@ TEST(Mcp_catalog, a_small_schema_is_described_whole_in_one_call) {
   options.state = &state;
   const auto snap = fetch_mcp_catalog(server.caller(), &error, &permanent, options);
   ASSERT_TRUE(snap) << error;
-  EXPECT_EQ(state.objects["store"], 3u);
+  options.catalog = snap->catalog.get();
   server.calls.clear();
 
   auto details = mdbls::fetch_mcp_details(server.caller(),
@@ -342,9 +357,10 @@ TEST(Mcp_catalog, a_schema_grown_past_a_page_is_read_page_by_page) {
   server.extra["db.get_schema_columns store limit=100 offset=100"] =
       R"json({"schema":"store","has_more_pages":false,"objects":[{"name":"sale","type":"table","columns":[]}]})json";
   mdbls::Mcp_connection_state state;
-  state.objects["store"] = 3;
   Mcp_catalog_options options;
   options.state = &state;
+  const auto store = store_catalog(3);
+  options.catalog = store.get();
   std::string error;
   bool permanent = true;
   const auto details =
@@ -358,9 +374,10 @@ TEST(Mcp_catalog, a_schema_grown_past_a_page_is_read_page_by_page) {
 TEST(Mcp_catalog, a_big_schema_is_described_by_name_and_left_to_fill) {
   Fake_server server;
   mdbls::Mcp_connection_state state;
-  state.objects["store"] = mdbls::k_schema_columns_page + 1;
   Mcp_catalog_options options;
   options.state = &state;
+  const auto store = store_catalog(mdbls::k_schema_columns_page + 1);
+  options.catalog = store.get();
   std::string error;
   bool permanent = true;
   const auto details =
@@ -378,9 +395,10 @@ TEST(Mcp_catalog, a_failure_of_schema_columns_that_may_pass_is_no_fallback) {
   server.fail_on = "db.get_schema_columns store limit=100";
   server.permanent = false;
   mdbls::Mcp_connection_state state;
-  state.objects["store"] = 3;
   Mcp_catalog_options options;
   options.state = &state;
+  const auto store = store_catalog(3);
+  options.catalog = store.get();
   std::string error;
   bool permanent = true;
   EXPECT_FALSE(mdbls::fetch_mcp_details(server.caller(), {{"store", "item", "table"}}, &error, &permanent, options));
