@@ -52,8 +52,8 @@ ENDIF()
 
 ##############################################################################
 # Where the dependency closure lives. Derived purely from the build dir and the
-# triplet, so it is settled here -- ABOVE the early return below, which also
-# fires on a re-configure once CMAKE_TOOLCHAIN_FILE has been cached.
+# triplet, so it is settled here -- ABOVE the early return below for a
+# toolchain file the caller supplied.
 #
 # Two related but DIFFERENT paths, kept in separate variables on purpose.
 #
@@ -80,7 +80,27 @@ SET(VCPKG_INSTALLED_PREFIX "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}"
 
 # If the caller already supplied a vcpkg toolchain file, respect it and only
 # make sure the triplet is set -- do not clone a second copy.
-IF(CMAKE_TOOLCHAIN_FILE AND CMAKE_TOOLCHAIN_FILE MATCHES "[Vv]cpkg")
+#
+# The toolchain file this script derives and caches in step 4 does NOT count
+# as supplied. Returning early for it as well would skip the whole bootstrap on
+# every re-configure, so a new builtin-baseline in vcpkg.json would never reach
+# an existing checkout -- vcpkg then fails to resolve the baseline commit, or
+# the port versions it pins. It is recognised by pointing into a VCPKG_ROOT
+# cached under step 4's help string: CMake rewrites the help string of
+# CMAKE_TOOLCHAIN_FILE itself at project(), but leaves VCPKG_ROOT's alone, and
+# step 4 never runs for a toolchain file the caller supplied.
+SET(_vcpkg_root_doc "Root of the vcpkg checkout used for this build")
+GET_PROPERTY(_vcpkg_root_cached_doc CACHE VCPKG_ROOT PROPERTY HELPSTRING)
+SET(_vcpkg_toolchain_ours FALSE)
+IF(VCPKG_ROOT
+   AND "${_vcpkg_root_cached_doc}" STREQUAL "${_vcpkg_root_doc}"
+   AND "${CMAKE_TOOLCHAIN_FILE}" STREQUAL
+       "${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+  SET(_vcpkg_toolchain_ours TRUE)
+ENDIF()
+
+IF(CMAKE_TOOLCHAIN_FILE AND CMAKE_TOOLCHAIN_FILE MATCHES "[Vv]cpkg"
+   AND NOT _vcpkg_toolchain_ours)
   MESSAGE(STATUS "WITH_VCPKG_TRIPLET: reusing the vcpkg toolchain already given "
                  "(${CMAKE_TOOLCHAIN_FILE}); triplet '${VCPKG_TARGET_TRIPLET}'")
   RETURN()
@@ -105,10 +125,24 @@ ENDIF()
 SET(VCPKG_GIT_REPOSITORY "https://github.com/microsoft/vcpkg.git"
   CACHE STRING "Git URL of vcpkg to fetch when WITH_VCPKG_TRIPLET is set")
 
-# Skipped when the caller already pinned a ref (-DVCPKG_GIT_TAG=..., or a cache
-# entry from an earlier configure): the SET(... CACHE ...) below would not
-# overwrite it anyway, so there is nothing to read.
-SET(_vcpkg_ref_origin "")
+# The ref read from vcpkg.json is a plain variable, re-read on every configure,
+# NOT a cache entry: a cached copy would outlive the next baseline bump and keep
+# the checkout on the old commit. VCPKG_GIT_TAG is only a cache entry when the
+# caller pins a ref with -DVCPKG_GIT_TAG=..., and then it wins over vcpkg.json.
+#
+# Build trees configured before this rule hold the ref read from vcpkg.json in
+# the cache, under the help string below. Drop that entry so they follow the
+# baseline again; a ref pinned by hand back then is dropped with it.
+GET_PROPERTY(_vcpkg_tag_cached_doc CACHE VCPKG_GIT_TAG PROPERTY HELPSTRING)
+IF("${_vcpkg_tag_cached_doc}" STREQUAL
+   "Git ref (branch, tag, or commit) of vcpkg to fetch")
+  MESSAGE(STATUS "vcpkg: dropping the cached VCPKG_GIT_TAG='${VCPKG_GIT_TAG}' "
+                 "to follow the builtin-baseline in vcpkg.json")
+  UNSET(VCPKG_GIT_TAG CACHE)
+ENDIF()
+
+# Skipped when the caller pinned a ref (-DVCPKG_GIT_TAG=...).
+SET(_vcpkg_ref_origin "  (-DVCPKG_GIT_TAG)")
 IF(NOT VCPKG_GIT_TAG)
   # Same manifest root the vcpkg install step passes via --x-manifest-root.
   SET(_vcpkg_manifest "${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json")
@@ -143,10 +177,12 @@ IF(NOT VCPKG_GIT_TAG)
       "Add one, or pass -DVCPKG_GIT_TAG=<commit> to pin the checkout directly.")
   ENDIF()
   SET(_vcpkg_ref_origin "  (vcpkg.json builtin-baseline)")
+  SET(VCPKG_GIT_TAG "${_vcpkg_baseline}")
 ENDIF()
 
-SET(VCPKG_GIT_TAG "${_vcpkg_baseline}"
-  CACHE STRING "Git ref (branch, tag, or commit) of vcpkg to fetch")
+OPTION(VCPKG_FOLLOW_REF
+  "Move an existing vcpkg checkout to VCPKG_GIT_TAG (the builtin-baseline) on configure"
+  ON)
 
 # Where vcpkg is cloned. Honour an existing VCPKG_ROOT (cache or environment)
 # so a shared checkout is reused; otherwise clone next to the shell source,
@@ -175,7 +211,8 @@ MESSAGE(STATUS "WITH_VCPKG_TRIPLET='${WITH_VCPKG_TRIPLET}' -- bootstrapping vcpk
 MESSAGE(STATUS "  repo    : ${VCPKG_GIT_REPOSITORY}")
 MESSAGE(STATUS "  ref     : ${VCPKG_GIT_TAG}${_vcpkg_ref_origin}")
 MESSAGE(STATUS "  location: ${_vcpkg_root}")
-MESSAGE(STATUS "  (override with -DVCPKG_ROOT / -DVCPKG_GIT_TAG; this runs once)")
+MESSAGE(STATUS "  (override with -DVCPKG_ROOT / -DVCPKG_GIT_TAG; "
+               "-DVCPKG_FOLLOW_REF=OFF leaves an existing checkout as it is)")
 MESSAGE(STATUS "==========================================================")
 
 ##############################################################################
@@ -212,14 +249,141 @@ IF(NOT EXISTS "${_vcpkg_root}/.git")
       MESSAGE(FATAL_ERROR "Failed to check out vcpkg ref '${VCPKG_GIT_TAG}'")
     ENDIF()
   ENDIF()
+ELSEIF(NOT VCPKG_FOLLOW_REF)
+  MESSAGE(STATUS "Reusing existing vcpkg checkout at ${_vcpkg_root} as it is "
+                 "(VCPKG_FOLLOW_REF=OFF)")
 ELSE()
-  MESSAGE(STATUS "Reusing existing vcpkg checkout at ${_vcpkg_root}")
+  # 1b. An existing checkout follows the ref, so a baseline bump in vcpkg.json
+  #     moves it on the next configure. A full commit SHA that is already
+  #     present needs no network; anything else (a SHA not fetched yet, a tag,
+  #     a branch) is fetched from the checkout's own origin first.
+  FIND_PACKAGE(Git REQUIRED)
+  EXECUTE_PROCESS(
+    COMMAND "${GIT_EXECUTABLE}" -C "${_vcpkg_root}" rev-parse HEAD
+    OUTPUT_VARIABLE _vcpkg_head OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _rc)
+  IF(NOT _rc EQUAL 0)
+    MESSAGE(FATAL_ERROR "Could not read the HEAD of the vcpkg checkout at "
+                        "${_vcpkg_root}")
+  ENDIF()
+
+  SET(_vcpkg_want "")
+  IF(VCPKG_GIT_TAG MATCHES "^[0-9a-fA-F]+$"
+     AND _vcpkg_head MATCHES "^${VCPKG_GIT_TAG}")
+    # Already there; covers an abbreviated SHA too.
+    SET(_vcpkg_want "${_vcpkg_head}")
+  ELSEIF(VCPKG_GIT_TAG MATCHES "^[0-9a-fA-F]+$")
+    EXECUTE_PROCESS(
+      COMMAND "${GIT_EXECUTABLE}" -C "${_vcpkg_root}"
+              rev-parse --verify --quiet "${VCPKG_GIT_TAG}^{commit}"
+      OUTPUT_VARIABLE _vcpkg_want OUTPUT_STRIP_TRAILING_WHITESPACE
+      RESULT_VARIABLE _rc ERROR_QUIET)
+    IF(NOT _rc EQUAL 0)
+      SET(_vcpkg_want "")
+    ENDIF()
+  ENDIF()
+
+  IF(NOT _vcpkg_want)
+    MESSAGE(STATUS "Fetching vcpkg ref '${VCPKG_GIT_TAG}' into ${_vcpkg_root}...")
+    EXECUTE_PROCESS(
+      COMMAND "${GIT_EXECUTABLE}" -C "${_vcpkg_root}"
+              fetch --progress origin "${VCPKG_GIT_TAG}"
+      RESULT_VARIABLE _rc)
+    IF(NOT _rc EQUAL 0)
+      # An abbreviated SHA cannot be fetched by name; fetch everything and
+      # look again.
+      EXECUTE_PROCESS(
+        COMMAND "${GIT_EXECUTABLE}" -C "${_vcpkg_root}"
+                fetch --progress --tags origin
+        RESULT_VARIABLE _rc)
+      IF(NOT _rc EQUAL 0)
+        MESSAGE(FATAL_ERROR "Failed to fetch vcpkg ref '${VCPKG_GIT_TAG}' into "
+                            "${_vcpkg_root}")
+      ENDIF()
+      SET(_vcpkg_resolve "${VCPKG_GIT_TAG}^{commit}")
+    ELSE()
+      SET(_vcpkg_resolve "FETCH_HEAD^{commit}")
+    ENDIF()
+    EXECUTE_PROCESS(
+      COMMAND "${GIT_EXECUTABLE}" -C "${_vcpkg_root}"
+              rev-parse --verify --quiet "${_vcpkg_resolve}"
+      OUTPUT_VARIABLE _vcpkg_want OUTPUT_STRIP_TRAILING_WHITESPACE
+      RESULT_VARIABLE _rc ERROR_QUIET)
+    IF(NOT _rc EQUAL 0 OR NOT _vcpkg_want)
+      MESSAGE(FATAL_ERROR "vcpkg ref '${VCPKG_GIT_TAG}' not found in "
+                          "${_vcpkg_root}, not even after a fetch")
+    ENDIF()
+  ENDIF()
+
+  IF(_vcpkg_head STREQUAL _vcpkg_want)
+    MESSAGE(STATUS "Reusing existing vcpkg checkout at ${_vcpkg_root} "
+                   "(at ${VCPKG_GIT_TAG})")
+  ELSE()
+    # The checkout may be shared (VCPKG_ROOT), so never throw away edits to
+    # tracked files. Untracked files -- downloads/, buildtrees/, ... -- are
+    # ignored by vcpkg's .gitignore and survive a checkout.
+    EXECUTE_PROCESS(
+      COMMAND "${GIT_EXECUTABLE}" -C "${_vcpkg_root}"
+              status --porcelain --untracked-files=no
+      OUTPUT_VARIABLE _vcpkg_dirty OUTPUT_STRIP_TRAILING_WHITESPACE
+      RESULT_VARIABLE _rc)
+    IF(NOT _rc EQUAL 0 OR _vcpkg_dirty)
+      MESSAGE(FATAL_ERROR
+        "The vcpkg checkout at ${_vcpkg_root} is at ${_vcpkg_head} and has to "
+        "move to ${VCPKG_GIT_TAG}${_vcpkg_ref_origin}, but it has local "
+        "changes:\n${_vcpkg_dirty}\n"
+        "Commit or stash them, or pass -DVCPKG_FOLLOW_REF=OFF to keep the "
+        "checkout as it is.")
+    ENDIF()
+    MESSAGE(STATUS "Moving the vcpkg checkout from ${_vcpkg_head} to "
+                   "${_vcpkg_want}...")
+    EXECUTE_PROCESS(
+      COMMAND "${GIT_EXECUTABLE}" -C "${_vcpkg_root}"
+              -c advice.detachedHead=false checkout -q --detach "${_vcpkg_want}"
+      RESULT_VARIABLE _rc)
+    IF(NOT _rc EQUAL 0)
+      MESSAGE(FATAL_ERROR "Failed to check out vcpkg ref '${VCPKG_GIT_TAG}' in "
+                          "${_vcpkg_root}")
+    ENDIF()
+  ENDIF()
 ENDIF()
 
 ##############################################################################
-# 2. Bootstrap vcpkg (builds the vcpkg executable) unless already present.
+# 2. Bootstrap vcpkg (builds the vcpkg executable) unless one that matches the
+#    checkout is already present.
+#
+#    A checkout that moved needs the vcpkg tool release its scripts were made
+#    for: scripts/vcpkg-tool-metadata.txt names it, and `vcpkg version` prints
+#    the one present. A newer checkout with an older tool fails with errors
+#    like "document schema version 2 is not supported by this version of
+#    vcpkg". Comparing the two (rather than remembering whether this configure
+#    moved the checkout) also catches a shared checkout moved by someone else.
 ##############################################################################
+SET(_vcpkg_need_bootstrap FALSE)
 IF(NOT EXISTS "${_vcpkg_exe}")
+  SET(_vcpkg_need_bootstrap TRUE)
+ELSEIF(EXISTS "${_vcpkg_root}/scripts/vcpkg-tool-metadata.txt")
+  FILE(STRINGS "${_vcpkg_root}/scripts/vcpkg-tool-metadata.txt"
+       _vcpkg_tool_tag REGEX "^VCPKG_TOOL_RELEASE_TAG=")
+  STRING(REGEX REPLACE "^VCPKG_TOOL_RELEASE_TAG=" "" _vcpkg_tool_tag
+         "${_vcpkg_tool_tag}")
+  STRING(STRIP "${_vcpkg_tool_tag}" _vcpkg_tool_tag)
+  IF(_vcpkg_tool_tag)
+    EXECUTE_PROCESS(
+      COMMAND "${_vcpkg_exe}" version
+      OUTPUT_VARIABLE _vcpkg_tool_version
+      RESULT_VARIABLE _rc ERROR_QUIET)
+    STRING(FIND "${_vcpkg_tool_version}" "version ${_vcpkg_tool_tag}"
+           _vcpkg_tool_match)
+    IF(NOT _rc EQUAL 0 OR _vcpkg_tool_match EQUAL -1)
+      MESSAGE(STATUS "vcpkg executable does not match the checkout (wants "
+                     "tool release ${_vcpkg_tool_tag}); bootstrapping again")
+      SET(_vcpkg_need_bootstrap TRUE)
+    ENDIF()
+  ENDIF()
+ENDIF()
+
+IF(_vcpkg_need_bootstrap)
   IF(NOT EXISTS "${_vcpkg_bootstrap}")
     MESSAGE(FATAL_ERROR "vcpkg bootstrap script not found: ${_vcpkg_bootstrap}")
   ENDIF()
@@ -321,8 +485,9 @@ ENDIF()
 #    build. Cached (FORCE) so they persist across reconfigures and so the
 #    first project() call below sees CMAKE_TOOLCHAIN_FILE.
 ##############################################################################
-SET(VCPKG_ROOT "${_vcpkg_root}"
-  CACHE PATH "Root of the vcpkg checkout used for this build" FORCE)
+# The help string is how the early return above recognises the toolchain file
+# below as ours.
+SET(VCPKG_ROOT "${_vcpkg_root}" CACHE PATH "${_vcpkg_root_doc}" FORCE)
 
 SET(CMAKE_TOOLCHAIN_FILE "${_vcpkg_root}/scripts/buildsystems/vcpkg.cmake"
   CACHE FILEPATH "Vcpkg toolchain file (derived from WITH_VCPKG_TRIPLET)" FORCE)
