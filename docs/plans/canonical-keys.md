@@ -3,7 +3,9 @@
 Tell whether two texts of a query or an expression mean the same, where one of them is the
 form a MariaDB server stored. Requested by msm_plugin (mariadb-shell-plugins), 2026-12-03,
 for its drift check `msm.compare_live_schema` (plugins #175). The user approved implementing
-it. Status: plan, no code. The fixture script and a first fixture are on this branch.
+it. Status: implemented (steps 1–4 of section 10): `libs/mariadblanguageserver/src/canonical.cc`,
+the command and its format in [../canonical-format.md](../canonical-format.md). Step 5, a 13.x
+fixture, is still to do.
 
 ## 1. Why
 
@@ -242,7 +244,15 @@ difference, a null key leaves it uncertain. Without the command, the result is t
   means. The request's `--sql-mode` should be the one the view was created with, which msm
   can take from `SHOW CREATE VIEW`'s `sql_mode`. For now msm sends nothing and gets the
   default.
-- **Long output names.** `Name_exp_<n>`: whether it is numbered per view or per query level
-  needs a case.
+- **Long output names.** Settled from the server's source (`make_valid_column_names`,
+  `sql_view.cc`, also called for CTEs): `n` is the item's position in its own select list,
+  per query; a name ending in a blank gets one too.
+- **Item and request additions made while implementing.** An expression item takes an
+  optional `column` (the column whose `DEFAULT` it is: a lone literal is stored in the
+  column's own form, so its key needs the column's `column_type`); the request takes
+  optional `views`, `routines` (stored functions a call may name) and `charset` (what
+  `CAST(x AS CHAR)` converts to). A built-in function whose builder the generator cannot read
+  (`ROUND`, `LTRIM`, `LPAD`, ...) is keyed by its name, which can only make a rewritten call
+  look changed, never a changed one look the same.
 - **`EXPLAIN EXTENDED`**, the server-side alternative msm could offer as a slow optional task
   for views, stays out of scope here.
