@@ -193,6 +193,23 @@ std::string datetime_text(const Datetime &d) {
   return buf;
 }
 
+// ---------------------------------------------------------------- columns
+
+const Canonical_column *find_column(const Canonical_table &table, std::string_view name) {
+  for (const auto &c : table.columns) {
+    if (iequals(c.name, name)) return &c;
+  }
+  return nullptr;
+}
+
+// `type`: a lower-cased column_type.
+bool is_integral_type(std::string_view type) {
+  for (const std::string_view p : {"tinyint", "smallint", "mediumint", "int", "bigint"}) {
+    if (type.starts_with(p)) return true;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------- functions
 
 struct Native {
@@ -425,10 +442,9 @@ class Canon {
     }
   }
 
-  // An expression of `table` (the select items of SELECT <text>);
-  // `missing`: the table the item names when the catalog lacks it.
-  Ir expression(uint32_t select_item_list, const Canonical_table *table,
-                const std::string &missing = {}) {
+  // The scope of an expression of `table`, or of the table `missing` names
+  // when the catalog lacks it.
+  void push_expression_scope(const Canonical_table *table, const std::string &missing) {
     Scope s;
     s.expression = true;
     s.missing_table = missing;
@@ -439,6 +455,13 @@ class Canon {
     }
     s.tables.push_back(std::move(st));
     m_scopes.push_back(std::move(s));
+  }
+
+  // An expression of `table` (the select items of SELECT <text>);
+  // `missing`: the table the item names when the catalog lacks it.
+  Ir expression(uint32_t select_item_list, const Canonical_table *table,
+                const std::string &missing = {}) {
+    push_expression_scope(table, missing);
     std::vector<Ir> items;
     for (const uint32_t it : list(select_item_list, "select_item")) {
       const auto c = kids(it);  // expr select_alias
@@ -457,57 +480,37 @@ class Canon {
   // server's sql_partition.cc), with what it folds folded on both sides.
   Ir partitioning(uint32_t partition, const Canonical_table *table, const std::string &missing) {
     m_part_table = table;
-    m_part_missing = missing;
-    Scope s;
-    s.expression = true;
-    s.missing_table = missing;
-    Scope_table st;
-    if (table != nullptr) {
-      for (const auto &c : table->columns) st.columns.push_back(c.name);
-      st.known = true;
-    }
-    s.tables.push_back(std::move(st));
-    m_scopes.push_back(std::move(s));
+    m_part_columns.clear();
+    push_expression_scope(table, missing);
 
     const auto c = kids(partition);  // BY part_type_def opt_num_parts opt_sub_part part_defs
-    const uint32_t type_def = c.at(1);
-    const Ir type = part_type(type_def);
-    const auto tc = kids(type_def);
-    const std::string_view kind = name(tc[0]) == "opt_linear" ? name(tc[1]) : name(tc[0]);
-    m_part_columns.clear();
-    for (const uint32_t k : tc) {
-      if (is(k, "part_column_list")) m_part_columns = field_names(kids(k)[2]);
-    }
+    const Ir type = part_type(c.at(1));
 
     std::optional<unsigned long long> parts;
     if (!empty(c[2])) parts = count(kids(c[2])[1]);
     std::optional<Ir> sub;
     std::optional<unsigned long long> subparts;
     if (!empty(c[3])) {
+      // SUBPARTITION BY opt_linear HASH part_func | KEY opt_key_algo ( fields )
       const auto sc = kids(c[3]);
-      const bool linear = !empty(sc[2]);
-      if (is(sc[3], "HASH_SYM")) {
-        sub = make(linear ? "linear hash" : "hash", {ex(kids(sc[4])[1])});
-      } else {  // KEY opt_key_algo ( sub_part_field_list )
-        sub = make(linear ? "linear key" : "key", {key_algorithm(sc[4]), names_ir(field_names(sc[6]))});
-      }
+      sub = is(sc[3], "HASH_SYM") ? hash(!empty(sc[2]), sc[4]) : key(!empty(sc[2]), sc[4], sc[6]);
       if (!empty(sc.back())) subparts = count(kids(sc.back())[1]);
     }
 
     std::vector<Ir> defs;
-    bool listed_subparts = false;
     if (!empty(c[4])) {
-      for (const uint32_t d : list(kids(c[4])[1], "part_definition")) {
-        defs.push_back(part_definition(d, &listed_subparts));
-      }
+      for (const uint32_t d : list(kids(c[4])[1], "part_definition")) defs.push_back(part_definition(d));
     }
     m_scopes.pop_back();
+    // A partition with its subpartitions listed has them as its 4th argument.
+    const bool listed_subparts =
+        std::any_of(defs.begin(), defs.end(), [](const Ir &d) { return d.args.size() == 4; });
 
     // PARTITIONS n is written back only without a list of partitions, and
     // then also when it is the default: 1, 2 for SYSTEM_TIME.
     std::vector<Ir> out{type};
     if (defs.empty()) {
-      const unsigned long long n = parts.value_or(kind == "SYSTEM_TIME_SYM" ? 2 : 1);
+      const unsigned long long n = parts.value_or(type.op == "system_time" ? 2 : 1);
       out.push_back(make("partitions", {leaf(std::to_string(n))}));
     }
     if (sub) {
@@ -1730,16 +1733,20 @@ class Canon {
     std::vector<std::string> out;
     for (const uint32_t x : collect(n, [&](uint32_t x) { return is(x, "ident"); })) {
       std::string col = lower(ident(x));
-      if (m_part_table != nullptr) {
-        const bool found = std::any_of(m_part_table->columns.begin(), m_part_table->columns.end(),
-                                       [&](const Canonical_column &c) { return iequals(c.name, col); });
-        if (!found) fail("unresolved-column", col);
-      } else if (!m_part_missing.empty()) {
-        fail("unknown-table", m_part_missing);
-      }
+      resolve("", col, col);
       out.push_back(std::move(col));
     }
     return out;
+  }
+
+  // [LINEAR] HASH part_func.
+  Ir hash(bool linear, uint32_t part_func) {
+    return make(linear ? "linear hash" : "hash", {ex(kids(part_func)[1])});
+  }
+
+  // [LINEAR] KEY opt_key_algo ( fields ).
+  Ir key(bool linear, uint32_t algorithm, uint32_t fields) {
+    return make(linear ? "linear key" : "key", {key_algorithm(algorithm), names_ir(field_names(fields))});
   }
 
   // A real_ulong_num / ulonglong_num.
@@ -1765,12 +1772,8 @@ class Canon {
   Ir part_type(uint32_t n) {
     const auto c = kids(n);
     const std::string s = sig(n);
-    if (s == "opt_linear KEY_SYM opt_key_algo '(' part_field_list ')'") {
-      return make(empty(c[0]) ? "key" : "linear key", {key_algorithm(c[2]), names_ir(field_names(c[4]))});
-    }
-    if (s == "opt_linear HASH_SYM part_func") {
-      return make(empty(c[0]) ? "hash" : "linear hash", {ex(kids(c[2])[1])});
-    }
+    if (s == "opt_linear KEY_SYM opt_key_algo '(' part_field_list ')'") return key(!empty(c[0]), c[2], c[4]);
+    if (s == "opt_linear HASH_SYM part_func") return hash(!empty(c[0]), c[2]);
     const std::string kind = is(c[0], "RANGE_SYM") ? "range" : "list";
     if (s == "RANGE_SYM part_func" || s == "LIST_SYM part_func") {
       return make(kind, {ex(kids(c[1])[1])});
@@ -1778,7 +1781,8 @@ class Canon {
     if (s == "RANGE_SYM part_column_list" || s == "LIST_SYM part_column_list") {
       const auto pc = kids(c[1]);  // COLUMNS ( part_field_list ) opt_part_interval
       if (!empty(pc[4])) fail("unsupported", "RANGE COLUMNS ... INTERVAL");
-      return make(kind + " columns", {names_ir(field_names(pc[2]))});
+      m_part_columns = field_names(pc[2]);
+      return make(kind + " columns", {names_ir(m_part_columns)});
     }
     if (s == "SYSTEM_TIME_SYM opt_versioning_rotation") return system_time(c[1]);
     fail("unsupported", std::string(text(n)));
@@ -1817,16 +1821,22 @@ class Canon {
   }
 
   // A date or datetime literal: '2020-01-01', DATE'2020-01-01',
-  // TIMESTAMP'2020-01-01 00:00:00'.
+  // TIMESTAMP'2020-01-01 00:00:00'.  A TIME literal is no date (the server
+  // takes today's date for it), nor a DATE literal with a time.
   static std::optional<Datetime> date_of(const Ir &x) {
     if (x.call || x.column) return std::nullopt;
     std::string_view s = x.op;
-    for (const std::string_view p : {"DATE_SYM", "TIMESTAMP", "TIME_SYM"}) {
-      if (s.starts_with(p)) s.remove_prefix(p.size());
+    bool date_only = false;
+    if (s.starts_with("DATE_SYM")) {
+      s.remove_prefix(std::string_view("DATE_SYM").size());
+      date_only = true;
+    } else if (s.starts_with("TIMESTAMP")) {
+      s.remove_prefix(std::string_view("TIMESTAMP").size());
     }
     if (s.size() < 2 || s.front() != '\'' || s.back() != '\'') return std::nullopt;
     s = s.substr(1, s.size() - 2);
     if (s.find('\\') != std::string_view::npos) return std::nullopt;
+    if (date_only && s.find(' ') != std::string_view::npos) return std::nullopt;
     return parse_datetime(s);
   }
 
@@ -1918,23 +1928,22 @@ class Canon {
 
   std::string column_type(size_t index) const {
     if (m_part_table == nullptr || index >= m_part_columns.size()) return {};
-    for (const auto &col : m_part_table->columns) {
-      if (iequals(col.name, m_part_columns[index])) return lower(col.column_type);
-    }
-    return {};
+    const Canonical_column *col = find_column(*m_part_table, m_part_columns[index]);
+    return col == nullptr ? std::string() : lower(col->column_type);
   }
 
-  bool integral_column(size_t index) const {
-    const std::string t = column_type(index);
-    for (const std::string_view p : {"tinyint", "smallint", "mediumint", "int", "bigint"}) {
-      if (t.starts_with(p)) return true;
-    }
-    return false;
-  }
+  bool integral_column(size_t index) const { return is_integral_type(column_type(index)); }
 
-  // The values of one part_value_item: ( a, b, ... ).
-  std::vector<uint32_t> value_items(uint32_t part_value_item) const {
-    return list(part_value_item, "part_value_expr_item");
+  // The values of one part_value_item, ( a, b, ... ), one for each COLUMNS
+  // column; `clause` names it in the refusal.
+  std::vector<Ir> column_row(uint32_t part_value_item, const char *clause) {
+    const auto items = list(part_value_item, "part_value_expr_item");
+    if (items.size() != m_part_columns.size()) {
+      fail("unsupported", std::string(clause) + " with a value count other than the columns'");
+    }
+    std::vector<Ir> row;
+    for (size_t i = 0; i < items.size(); ++i) row.push_back(column_value(items[i], i));
+    return row;
   }
 
   // VALUES LESS THAN / VALUES IN / CURRENT / HISTORY / DEFAULT.
@@ -1953,19 +1962,12 @@ class Canon {
         if (columns) fail("unsupported", "MAXVALUE without parentheses for COLUMNS");
         return make("less than", {leaf("MAXVALUE")});
       }
-      const auto items = value_items(mc[0]);
-      std::vector<Ir> v;
-      if (!columns) {
-        if (items.size() != 1) fail("unsupported", "VALUES LESS THAN with more than one value");
-        v.push_back(part_value(items[0]));
-        if (!v[0].call && v[0].op == "NULL") fail("unsupported", "VALUES LESS THAN (NULL)");
-      } else {
-        if (items.size() != m_part_columns.size()) {
-          fail("unsupported", "VALUES LESS THAN with a value count other than the columns'");
-        }
-        for (size_t i = 0; i < items.size(); ++i) v.push_back(column_value(items[i], i));
-      }
-      return make("less than", std::move(v));
+      if (columns) return make("less than", column_row(mc[0], "VALUES LESS THAN"));
+      const auto items = list(mc[0], "part_value_expr_item");
+      if (items.size() != 1) fail("unsupported", "VALUES LESS THAN with more than one value");
+      Ir x = part_value(items[0]);
+      if (!x.call && x.op == "NULL") fail("unsupported", "VALUES LESS THAN (NULL)");
+      return make("less than", {std::move(x)});
     }
     // VALUES IN part_values_in: part_value_item | ( part_value_list )
     const auto in = kids(c[1]);
@@ -1980,7 +1982,7 @@ class Canon {
       // The server writes NULL first, the rest as written.
       bool null = false;
       for (const uint32_t t : tuples) {
-        for (const uint32_t e : value_items(t)) {
+        for (const uint32_t e : list(t, "part_value_expr_item")) {
           Ir x = part_value(e);
           if (!x.call && x.op == "NULL") {
             null = true;
@@ -1994,19 +1996,11 @@ class Canon {
     }
     if (m_part_columns.size() == 1) {  // ('a', 'b') and (('a'), ('b')) alike
       for (const uint32_t t : tuples) {
-        for (const uint32_t e : value_items(t)) v.push_back(column_value(e, 0));
+        for (const uint32_t e : list(t, "part_value_expr_item")) v.push_back(column_value(e, 0));
       }
       return make("in", std::move(v));
     }
-    for (const uint32_t t : tuples) {
-      const auto items = value_items(t);
-      if (items.size() != m_part_columns.size()) {
-        fail("unsupported", "VALUES IN with a value count other than the columns'");
-      }
-      std::vector<Ir> row;
-      for (size_t i = 0; i < items.size(); ++i) row.push_back(column_value(items[i], i));
-      v.push_back(make("row", std::move(row)));
-    }
+    for (const uint32_t t : tuples) v.push_back(make("row", column_row(t, "VALUES IN")));
     return make("in", std::move(v));
   }
 
@@ -2032,11 +2026,11 @@ class Canon {
         continue;
       }
       const unsigned long long number = count(v);
-      std::string key = lower(text(c[0]));
-      if (number == 0 && key != "nodegroup") {
-        out->erase(key);
+      std::string option = lower(text(c[0]));
+      if (number == 0 && option != "nodegroup") {
+        out->erase(option);
       } else {
-        (*out)[key] = leaf(std::to_string(number));
+        (*out)[option] = leaf(std::to_string(number));
       }
     }
   }
@@ -2047,7 +2041,7 @@ class Canon {
     return make("options", std::move(v));
   }
 
-  Ir part_definition(uint32_t n, bool *listed_subparts) {
+  Ir part_definition(uint32_t n) {
     std::string pname;
     Ir values = leaf("");
     std::map<std::string, Ir> options;
@@ -2058,7 +2052,6 @@ class Canon {
       if (nm == "opt_part_values") values = part_values(k);
       if (nm == "opt_part_options") part_options(k, &options);
       if (nm == "opt_sub_partition" && !empty(k)) {
-        *listed_subparts = true;
         for (const uint32_t s : list(kids(k)[1], "sub_part_definition")) {
           const auto sc = kids(s);  // SUBPARTITION sub_name opt_subpart_options
           std::map<std::string, Ir> so;
@@ -2085,10 +2078,8 @@ class Canon {
   int m_nesting = 0;
   std::vector<Scope> m_scopes;
   std::vector<std::vector<Cte>> m_ctes;
-  // partitioning(): the table, the name of a table the catalog lacks, the
-  // COLUMNS list of its partitioning.
+  // partitioning(): the table and the COLUMNS list of its partitioning.
   const Canonical_table *m_part_table = nullptr;
-  std::string m_part_missing;
   std::vector<std::string> m_part_columns;
 };
 
@@ -2133,6 +2124,29 @@ Parsed parse_query(std::string_view text, const Context &context) {
   return p;
 }
 
+// A PARTITION BY clause as the outline has it, parsed after a table (the
+// lexer reads a /*!50100 ... */ around it as the server does): `at` is its
+// `partition` node.
+Parsed parse_partitioning(std::string_view text, const Context &context) {
+  Parsed p = parse(k_table_prefix, text, context);
+  const uint32_t root = p.tree.roots()[0];
+  const uint32_t part = p.tree.find(root, grammar::symbol("partitioning"));
+  if (part == npos) fail("syntax-error", "not a PARTITION BY clause");
+  // Nothing but the end of the input after it (a */ is no token).
+  const auto &node = p.tree.node(part);
+  static const int end_of_input = grammar::symbol("END_OF_INPUT");
+  for (size_t i = node.first_token + node.token_count; i < p.tree.tokens().size(); ++i) {
+    if (p.tree.tokens()[i].symbol != end_of_input) fail("syntax-error", "not a PARTITION BY clause");
+  }
+  // Only blanks and comments between the table and the clause.
+  const uint32_t create_body = p.tree.find(root, grammar::symbol("create_body"));
+  if (create_body == npos || p.tree.find(create_body, grammar::symbol("create_table_options")) != npos) {
+    fail("syntax-error", "not a PARTITION BY clause");
+  }
+  p.at = p.tree.child(part, grammar::symbol("partition"));
+  return p;
+}
+
 std::optional<std::vector<std::string>> Canon::view_names(const Canonical_view &v) {
   if (m_depth > 8) return std::nullopt;
   auto [it, added] = m_context.view_names.try_emplace({lower(v.name), m_depth});
@@ -2172,10 +2186,7 @@ std::optional<std::string> default_literal_key(const Ir &x, const Canonical_tabl
   if (lit == "NULL" && !negative) return "default:NULL";
   if (!is_string && !is_hex && !is_number) return std::nullopt;
   if (table == nullptr) fail("unsupported", "a literal DEFAULT needs the column's table");
-  const Canonical_column *col = nullptr;
-  for (const auto &c : table->columns) {
-    if (iequals(c.name, column)) col = &c;
-  }
+  const Canonical_column *col = find_column(*table, column);
   if (col == nullptr || col->column_type.empty()) {
     fail("unsupported", "a literal DEFAULT needs the column's column_type");
   }
@@ -2194,8 +2205,7 @@ std::optional<std::string> default_literal_key(const Ir &x, const Canonical_tabl
     if (s == "0") negative = false;
     return (negative ? "-" : "") + s;
   };
-  const bool integral = starts("tinyint") || starts("smallint") || starts("mediumint") ||
-                        starts("int") || starts("bigint");
+  const bool integral = is_integral_type(type);
   if (integral || starts("float") || starts("double") || starts("decimal") || starts("real")) {
     std::string number = lit;
     if (is_string) {  // INT DEFAULT '5' is DEFAULT 5
@@ -2233,6 +2243,9 @@ std::optional<std::string> default_literal_key(const Ir &x, const Canonical_tabl
   not_plain(lit);
 }
 
+// A key's start: its kind's letter and the format, "q1:".
+std::string key_prefix(char kind) { return kind + std::to_string(k_canonical_format) + ":"; }
+
 const Canonical_table *find_table(const Canonical_catalog &catalog, std::string_view name) {
   for (const auto &t : catalog.tables) {
     if (iequals(t.name, name)) return &t;
@@ -2252,35 +2265,15 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
       Parsed p = parse_query(item.text, context);
       Canon c(context, p.sql, p.tree, 0);
       Query_out q = c.view(p.at, item.columns);
-      std::string key = "q" + std::to_string(k_canonical_format) + ":";
+      std::string key = key_prefix('q');
       print(q.key, &key);
       out.key = std::move(key);
     } else if (item.kind == Canonical_kind::partitioning) {
-      // The clause as the outline has it, PARTITION BY ..., after a table;
-      // the lexer reads a /*!50100 ... */ around it as the server does.
-      Parsed p = parse(k_table_prefix, item.text, context);
-      const uint32_t root = p.tree.roots()[0];
-      const uint32_t part = p.tree.find(root, grammar::symbol("partitioning"));
-      // Nothing but the end of the input after it (a */ is no token).
-      bool last = part != npos;
-      if (last) {
-        const auto &node = p.tree.node(part);
-        static const int end_of_input = grammar::symbol("END_OF_INPUT");
-        for (size_t i = node.first_token + node.token_count; i < p.tree.tokens().size(); ++i) {
-          if (p.tree.tokens()[i].symbol != end_of_input) last = false;
-        }
-      }
-      if (!last) fail("syntax-error", "not a PARTITION BY clause");
-      // Only blanks and comments between the table and the clause.
-      const uint32_t create_body = p.tree.find(root, grammar::symbol("create_body"));
-      if (create_body == npos || p.tree.find(create_body, grammar::symbol("create_table_options")) != npos) {
-        fail("syntax-error", "not a PARTITION BY clause");
-      }
-      const uint32_t partition = p.tree.child(part, grammar::symbol("partition"));
+      Parsed p = parse_partitioning(item.text, context);
       const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
       Canon c(context, p.sql, p.tree, 0);
-      Ir x = c.partitioning(partition, table, table == nullptr ? item.table : std::string());
-      std::string key = "p" + std::to_string(k_canonical_format) + ":";
+      Ir x = c.partitioning(p.at, table, table == nullptr ? item.table : std::string());
+      std::string key = key_prefix('p');
       print(x, &key);
       out.key = std::move(key);
     } else {
@@ -2295,7 +2288,7 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
       const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
       Canon c(context, p.sql, p.tree, 0);
       Ir x = c.expression(items, table, table == nullptr ? item.table : std::string());
-      std::string key = "e" + std::to_string(k_canonical_format) + ":";
+      std::string key = key_prefix('e');
       if (!item.column.empty()) {
         if (auto d = default_literal_key(x, table, item.column)) {
           out.key = key + *d;
@@ -2321,7 +2314,28 @@ std::string str(const rapidjson::Value &v) {
   return v.IsString() ? std::string(v.GetString(), v.GetStringLength()) : std::string();
 }
 
+struct Kind_name {
+  const char *name;
+  Canonical_kind kind;
+};
+
+// The request's `kind` spellings, in the order of Canonical_kind.
+constexpr Kind_name k_kinds[] = {
+    {"query", Canonical_kind::query},
+    {"expression", Canonical_kind::expression},
+    {"partitioning", Canonical_kind::partitioning},
+};
+
 }  // namespace
+
+std::string supported_canonical_kinds() {
+  std::string out;
+  for (const auto &k : k_kinds) {
+    if (!out.empty()) out += ' ';
+    out += k.name;
+  }
+  return out;
+}
 
 bool parse_canonical_request(std::string_view json, Canonical_request *out, std::string *error) {
   rapidjson::Document doc;
@@ -2399,16 +2413,13 @@ bool parse_canonical_request(std::string_view json, Canonical_request *out, std:
     }
     it.text = str(v["text"]);
     const std::string kind = v.HasMember("kind") ? str(v["kind"]) : "query";
-    if (kind == "query") {
-      it.kind = Canonical_kind::query;
-    } else if (kind == "expression") {
-      it.kind = Canonical_kind::expression;
-    } else if (kind == "partitioning") {
-      it.kind = Canonical_kind::partitioning;
-    } else {
-      *error = std::string("an item's kind is one of: ") + k_canonical_kinds;
+    const auto known = std::find_if(std::begin(k_kinds), std::end(k_kinds),
+                                    [&](const Kind_name &k) { return kind == k.name; });
+    if (known == std::end(k_kinds)) {
+      *error = "an item's kind is one of: " + supported_canonical_kinds();
       return false;
     }
+    it.kind = known->kind;
     if (v.HasMember("columns") && v["columns"].IsArray()) {
       std::vector<std::string> cols;
       for (const auto &c : v["columns"].GetArray()) cols.push_back(str(c));

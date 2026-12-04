@@ -23,7 +23,7 @@ Part of the project context; the index is [../PROJECT_CONTEXT.md](../PROJECT_CON
 
 ## msm contract
 
-msm detects the command by a `--help` line starting `  canonical `, and the kinds by the `canonical kinds:` line under it (blank-separated; a new kind is added there and to `k_canonical_kinds`); exit 0 whenever the request was read (items without a key are in the answer), 2 for usage errors or a non-format-1 request. Equal keys drop an uncertain entry, different keys make it a difference, a null key leaves it uncertain. Members are only added in format 1. msm sends no `--sql-mode` yet (see next steps).
+msm detects the command by a `--help` line starting `  canonical `, and the kinds by the `canonical kinds:` line under it (blank-separated; a new kind is added to `Canonical_kind` and to `k_kinds` in `canonical.cc`, which `supported_canonical_kinds()` lists); exit 0 whenever the request was read (items without a key are in the answer), 2 for usage errors or a non-format-1 request. Equal keys drop an uncertain entry, different keys make it a difference, a null key leaves it uncertain. Members are only added in format 1. msm sends no `--sql-mode` yet (see next steps).
 
 ## Gotchas
 

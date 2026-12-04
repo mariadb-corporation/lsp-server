@@ -238,7 +238,7 @@ std::string usage() {
     if (at != std::string::npos) u.replace(at, marker.size(), "           " + line + "\n");
   };
   fill("@EDIT_OPS@", "edit ops: " + mdbls::supported_edit_ops());
-  fill("@CANONICAL_KINDS@", std::string("canonical kinds: ") + mdbls::k_canonical_kinds);
+  fill("@CANONICAL_KINDS@", "canonical kinds: " + mdbls::supported_canonical_kinds());
   std::string features;
   for (const char *f : mdbls::outline_features()) features += std::string(" ") + f;
   fill("@OUTLINE_FEATURES@", "outline features:" + features);

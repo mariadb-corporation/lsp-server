@@ -65,9 +65,9 @@ struct Canonical_catalog {
 
 enum class Canonical_kind : uint8_t { query, expression, partitioning };
 
-// The item kinds this binary keys, as the `canonical kinds:` line of --help
-// lists them, separated by blanks.
-constexpr const char *k_canonical_kinds = "query expression partitioning";
+// The item kinds this binary keys, space-separated, in the order of
+// Canonical_kind: the `canonical kinds:` line of `mariadb-lsp --help`.
+std::string supported_canonical_kinds();
 
 struct Canonical_item {
   std::string id;

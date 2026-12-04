@@ -504,7 +504,7 @@ TEST(Canonical, reasons) {
 
 // ---------------------------------------------------------------- partitioning
 
-Canonical_result part_result(const std::string &text, const std::string &table = "t") {
+Canonical_result part_result(const std::string &text, const std::string &table = "p") {
   Canonical_catalog c = shop();
   c.tables.push_back({"p", {{"id", "int(11)"}, {"a", "int(11)"}, {"s", "varchar(10)"},
                             {"dt", "date"}, {"untyped", ""}}});
@@ -515,7 +515,7 @@ Canonical_result part_result(const std::string &text, const std::string &table =
   return key_of(c, it);
 }
 
-std::optional<std::string> part_key(const std::string &text) { return part_result(text, "p").key; }
+std::optional<std::string> part_key(const std::string &text) { return part_result(text).key; }
 
 std::string part_reason(const std::string &text, const std::string &table = "p") {
   const auto r = part_result(text, table);
@@ -635,6 +635,11 @@ TEST(Canonical, partitioning_reasons) {
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_DAYS('2020-02-30')))"),
             "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_DAYS(TIME'2020-01-01 10:00:00')))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_SECONDS(DATE'2020-01-01 10:00:00')))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY STARTS TIME'2020-01-01 00:00:00'"), "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (99999999999999999999))"),
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) DATA DIRECTORY = '/x')"),
