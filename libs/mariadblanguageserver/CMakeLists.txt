@@ -17,6 +17,7 @@
 # MariaDB Shell comes later (see docs/plans/core-implementation.md).
 
 add_library(mariadblanguageserver STATIC
+  src/canonical.cc
   src/catalog.cc
   src/catalog_view.cc
   src/charset.cc

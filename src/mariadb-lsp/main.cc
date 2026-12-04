@@ -22,6 +22,7 @@
 //   mariadb-lsp outline FILE     the schema objects a file defines, as JSON
 //   mariadb-lsp edit --edits R - schema edits applied to an MSM script, as JSON
 //   mariadb-lsp describe FILE    what each statement does, as JSON
+//   mariadb-lsp canonical -      canonical keys of queries and expressions, as JSON
 //   mariadb-lsp split   FILE     the statement index of a SQL file
 //   mariadb-lsp tokens  FILE     the tokens of every statement
 //   mariadb-lsp tree    FILE     the parse tree of every statement
@@ -60,6 +61,7 @@
 #include "mdbls/lsp/json_position.h"
 #include "mdbls/lsp/server.h"
 #include "mdbls/lsp/transport.h"
+#include "mdbls/canonical.h"
 #include "mdbls/describe.h"
 #include "mdbls/outline.h"
 #include "mdbls/schema_edit.h"
@@ -112,6 +114,10 @@ const char *const k_usage =
     "  describe what each statement of a SQL file does, as JSON: its verb,\n"
     "           kind, IF [NOT] EXISTS / OR REPLACE / TEMPORARY, the objects it\n"
     "           names, and the REST service and schema it acts on\n"
+    "  canonical keys of view queries and of check, generated, default and\n"
+    "           partitioning expressions (--request FILE, or a FILE or - holding\n"
+    "           the request), as JSON: equal keys mean the same, the server's\n"
+    "           own rewrites folded (docs/canonical-format.md)\n"
     "  split    list the statements of a SQL file\n"
     "  tokens   list the tokens of every statement of a SQL file\n"
     "  tree     print the parse tree of every statement of a SQL file\n"
@@ -136,6 +142,7 @@ const char *const k_usage =
     "  --edits FILE       edit: the schema edits, JSON (docs/edit-format.md)\n"
     "  --statements FILE  describe: the statements, a JSON array of strings, one\n"
     "                     statement per item, in place of FILE (- for stdin)\n"
+    "  --request FILE     canonical: the request, JSON (- for stdin)\n"
     "  --ops              edit: print the ops this binary does, as JSON\n"
     "                     ({\"format\": 1, \"ops\": [...]}), and exit\n"
     "  --features         outline: print what this binary's outlines hold beyond\n"
@@ -213,6 +220,7 @@ struct Options {
   std::string source_dir;  // --source-dir, absolute; "": the file's folder
   std::string edits;       // edit: --edits FILE
   std::string statements;  // describe: --statements FILE
+  std::string request;     // canonical: --request FILE
   bool list_ops = false;   // edit: --ops
   bool list_features = false;  // outline: --features
 };
@@ -889,6 +897,10 @@ std::optional<Options> parse_args(int argc, char **argv) {
       const auto v = value();
       if (!v) return std::nullopt;
       o.statements = *v;
+    } else if (arg == "--request") {
+      const auto v = value();
+      if (!v) return std::nullopt;
+      o.request = *v;
     } else if (arg == "--max-errors") {
       const auto n = number();
       if (!n) return std::nullopt;
@@ -957,7 +969,7 @@ std::optional<Options> parse_args(int argc, char **argv) {
   if (o.command != "split" && o.command != "tokens" && o.command != "check" &&
       o.command != "tree" && o.command != "outline" && o.command != "lsp" &&
       o.command != "complete" && o.command != "connections" && o.command != "format" &&
-      o.command != "edit" && o.command != "describe") {
+      o.command != "edit" && o.command != "describe" && o.command != "canonical") {
     std::cerr << (o.command.empty() ? std::string("mariadb-lsp: no command given\n")
                                     : "mariadb-lsp: unknown command " + o.command + "\n")
               << usage();
@@ -997,6 +1009,10 @@ std::optional<Options> parse_args(int argc, char **argv) {
     std::cerr << "mariadb-lsp: -p goes with --connection\n";
     return std::nullopt;
   }
+  if (!o.request.empty() && o.command != "canonical") {
+    std::cerr << "mariadb-lsp: --request goes with canonical\n";
+    return std::nullopt;
+  }
   if (o.command == "lsp" || o.command == "connections") {
     if (o.ask_password) {
       std::cerr << "mariadb-lsp: " << o.command << " takes no -p\n";
@@ -1004,6 +1020,22 @@ std::optional<Options> parse_args(int argc, char **argv) {
     }
     if (!o.files.empty()) {
       std::cerr << "mariadb-lsp: " << o.command << " takes no files\n";
+      return std::nullopt;
+    }
+    return o;
+  }
+  if (o.command == "canonical") {
+    if (!o.connection.empty() || !o.statements.empty() || !o.edits.empty()) {
+      std::cerr << "mariadb-lsp: canonical takes no --connection, --statements or --edits\n";
+      return std::nullopt;
+    }
+    if (o.request.empty() && o.files.size() == 1) o.request = o.files[0];
+    if (o.request.empty()) {
+      std::cerr << "mariadb-lsp: canonical needs --request FILE (or - for stdin)\n";
+      return std::nullopt;
+    }
+    if (o.files.size() > 1 || (!o.files.empty() && o.files[0] != o.request)) {
+      std::cerr << "mariadb-lsp: canonical takes --request or a file, not both\n";
       return std::nullopt;
     }
     return o;
@@ -1074,6 +1106,33 @@ int run_describe_list(const Options &o, mdbls::Parser_pool &pool) {
   dop.sql_mode = o.index.sql_mode;
   std::cout << mdbls::describe_list_json(mdbls::describe_list(items, pool, dop)) << '\n';
   return 0;
+}
+
+// canonical: the keys of a request's items, as JSON; exit 2 when the
+// request cannot be read or is not one.
+int run_canonical(const Options &o) {
+  std::string json;
+  if (!read_input(o.request, &json)) {
+    std::cerr << "mariadb-lsp: cannot read " << o.request << "\n";
+    return k_exit_usage;
+  }
+  mdbls::Canonical_request request;
+  std::string error;
+  if (!mdbls::parse_canonical_request(json, &request, &error)) {
+    std::cerr << "mariadb-lsp: --request " << o.request << ": " << error << "\n";
+    return k_exit_usage;
+  }
+  mdbls::Canonical_options co;
+  co.sql_mode = o.index.sql_mode;
+  co.version_id = o.index.version_id;
+  mdbls::Parser_cache cache;
+  std::vector<mdbls::Canonical_result> results;
+  results.reserve(request.items.size());
+  for (const auto &item : request.items) {
+    results.push_back(mdbls::canonical_key(request.catalog, item, cache, co));
+  }
+  std::cout << mdbls::canonical_json(results) << '\n';
+  return k_exit_ok;
 }
 
 // edit: the request applied to `text`; the result or the error as JSON.
@@ -1302,6 +1361,7 @@ int main(int argc, char **argv) {
   }
   if (o->command == "lsp") return run_lsp(*o);
   if (o->command == "connections") return run_connections(*o);
+  if (o->command == "canonical") return run_canonical(*o);
   if (!o->connection.empty() && !read_connection(*o)) return k_exit_usage;
 
   std::unique_ptr<mdbls::Parser_pool> pool;

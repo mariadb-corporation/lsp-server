@@ -2727,65 +2727,13 @@ std::optional<std::string> Catalog_fold::decode_string(uint32_t n) const {
     if (t_.children(c).size() != 1 || t_.node(nth(c, 0)).symbol != s_.TEXT_STRING) return std::nullopt;
     const std::string_view s = trim(raw(c));
     if (s.size() < 2 || (s.front() != '\'' && s.front() != '"') || s.back() != s.front()) return std::nullopt;
-    const bool escapes = (mode_bits_ & k_no_backslash_escapes) == 0;
-    const char q = s.front();
-    std::string out;
-    for (size_t i = 1; i + 1 < s.size(); ++i) {
-      const char ch = s[i];
-      if (escapes && ch == '\\' && i + 2 < s.size()) {
-        const char e = s[++i];
-        switch (e) {  // the server's escape_string_for_mysql() inverse, as the lexer reads it
-          case '0': out.push_back('\0'); break;
-          case 'b': out.push_back('\b'); break;
-          case 'n': out.push_back('\n'); break;
-          case 'r': out.push_back('\r'); break;
-          case 't': out.push_back('\t'); break;
-          case 'Z': out.push_back('\032'); break;
-          case '%': case '_': out.push_back('\\'); out.push_back(e); break;  // kept for LIKE
-          default: out.push_back(e); break;
-        }
-      } else if (ch == q && i + 2 < s.size() && s[i + 1] == q) {
-        out.push_back(q);
-        ++i;
-      } else {
-        out.push_back(ch);
-      }
-    }
-    return out;
+    return string_literal_value(s, (mode_bits_ & k_no_backslash_escapes) == 0);
   }
   if (t_.node(c).symbol != s_.hex_or_bin_String) return std::nullopt;
   const uint32_t tok = nth(c, 0);
   const int sym = t_.node(tok).symbol;
-  std::string_view s = trim(raw(tok));
-  std::string digits;
-  int bits = 0;
-  if (sym == s_.HEX_NUM && s.size() > 2) {  // 0x41
-    digits = std::string(s.substr(2));
-    bits = 4;
-  } else if (sym == s_.HEX_STRING && s.size() >= 3) {  // X'41'
-    digits = std::string(s.substr(2, s.size() - 3));
-    bits = 4;
-  } else if (sym == s_.BIN_NUM && s.size() >= 3) {  // b'01' or 0b01
-    digits = s[0] == '0' ? std::string(s.substr(2)) : std::string(s.substr(2, s.size() - 3));
-    bits = 1;
-  } else {
-    return std::nullopt;
-  }
-  // Left-padded to whole bytes, as the lexer reads them.
-  const size_t per_byte = static_cast<size_t>(8 / bits);
-  while (digits.size() % per_byte != 0) digits.insert(digits.begin(), '0');
-  std::string out;
-  for (size_t i = 0; i < digits.size(); i += per_byte) {
-    unsigned v = 0;
-    for (size_t j = 0; j < per_byte; ++j) {
-      const char d = static_cast<char>(std::tolower(static_cast<unsigned char>(digits[i + j])));
-      const int x = d >= '0' && d <= '9' ? d - '0' : d >= 'a' && d <= 'f' ? d - 'a' + 10 : -1;
-      if (x < 0 || x >= (1 << bits)) return std::nullopt;
-      v = (v << bits) | static_cast<unsigned>(x);
-    }
-    out.push_back(static_cast<char>(v));
-  }
-  return out;
+  if (sym != s_.HEX_NUM && sym != s_.HEX_STRING && sym != s_.BIN_NUM) return std::nullopt;
+  return hex_literal_bytes(trim(raw(tok)));
 }
 
 Charset_default Catalog_fold::defaults_for(const Table *t, const std::string &schema) const {

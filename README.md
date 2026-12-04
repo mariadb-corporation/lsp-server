@@ -62,6 +62,9 @@ mariadb-lsp describe FILE         # what each statement does, as JSON: verb, kin
                                   # (docs/describe-format.md)
 mariadb-lsp describe --statements LIST.json
                                   # the same for a JSON array of statements, one per item
+mariadb-lsp canonical -           # canonical keys of view queries and expressions, the
+                                  # server's own rewrites folded, as JSON
+                                  # (docs/canonical-format.md)
 mariadb-lsp format FILE           # the file with its queries laid out, to stdout
 mariadb-lsp format --line-width 100 --keyword-case lower FILE
 mariadb-lsp split FILE            # the statements: position, kind, delimiter, sql_mode

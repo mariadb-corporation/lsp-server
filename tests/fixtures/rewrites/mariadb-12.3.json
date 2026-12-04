@@ -1,0 +1,1196 @@
+{
+ "about": "What a MariaDB server stores for a view or a table, next to what was written: each case ran after `setup` in a database created with CHARACTER SET utf8mb4, sql_mode the server default; `server` is SHOW CREATE VIEW / SHOW CREATE TABLE without its DEFINER, null where the server refused the statement. The canonical keys of `written` and `server` must be equal (or both null), and differ from those of each case named in `differs` (docs/plans/canonical-keys.md). Written by scripts/collect_rewrite_fixtures.py.",
+ "server": "12.3.2-MariaDB",
+ "database": "mdbls_rewrites",
+ "setup": "CREATE TABLE t (\n  id INT PRIMARY KEY,\n  a INT,\n  b VARCHAR(20),\n  c JSON,\n  d DATETIME,\n  e DECIMAL(10,2),\n  f DOUBLE\n);\nCREATE TABLE u (\n  id INT PRIMARY KEY,\n  t_id INT,\n  x VARCHAR(20),\n  y INT\n);\nCREATE TABLE w (\n  id INT PRIMARY KEY,\n  name VARCHAR(40)\n);\nCREATE SEQUENCE s;\nCREATE FUNCTION twice(v INT) RETURNS INT DETERMINISTIC RETURN v * 2;\n",
+ "cases": [
+  {
+   "id": "col",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col AS SELECT id FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col` AS select `t`.`id` AS `id` from `t`"
+  },
+  {
+   "id": "col_q",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col_q AS SELECT t.id FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col_q` AS select `t`.`id` AS `id` from `t`"
+  },
+  {
+   "id": "col_schema",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col_schema AS SELECT mdbls_rewrites.t.id FROM mdbls_rewrites.t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col_schema` AS select `t`.`id` AS `id` from `t`"
+  },
+  {
+   "id": "col_alias",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col_alias AS SELECT id AS i FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col_alias` AS select `t`.`id` AS `i` from `t`"
+  },
+  {
+   "id": "col_alias_noas",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col_alias_noas AS SELECT id i FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col_alias_noas` AS select `t`.`id` AS `i` from `t`"
+  },
+  {
+   "id": "col_quoted",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col_quoted AS SELECT `id`, `a` FROM `t`",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col_quoted` AS select `t`.`id` AS `id`,`t`.`a` AS `a` from `t`"
+  },
+  {
+   "id": "col_case",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col_case AS SELECT ID, A FROM T",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col_case` AS select `t`.`id` AS `ID`,`t`.`a` AS `A` from `t`"
+  },
+  {
+   "id": "table_alias",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_table_alias AS SELECT x.id FROM t AS x",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_table_alias` AS select `x`.`id` AS `id` from `t` `x`"
+  },
+  {
+   "id": "table_alias_noas",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_table_alias_noas AS SELECT x.id FROM t x",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_table_alias_noas` AS select `x`.`id` AS `id` from `t` `x`"
+  },
+  {
+   "id": "star",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_star AS SELECT * FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_star` AS select `t`.`id` AS `id`,`t`.`a` AS `a`,`t`.`b` AS `b`,`t`.`c` AS `c`,`t`.`d` AS `d`,`t`.`e` AS `e`,`t`.`f` AS `f` from `t`"
+  },
+  {
+   "id": "star_q",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_star_q AS SELECT t.* FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_star_q` AS select `t`.`id` AS `id`,`t`.`a` AS `a`,`t`.`b` AS `b`,`t`.`c` AS `c`,`t`.`d` AS `d`,`t`.`e` AS `e`,`t`.`f` AS `f` from `t`"
+  },
+  {
+   "id": "star_join",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_star_join AS SELECT * FROM w JOIN (SELECT t_id, x FROM u) AS d ON d.t_id = w.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_star_join` AS select `w`.`id` AS `id`,`w`.`name` AS `name`,`d`.`t_id` AS `t_id`,`d`.`x` AS `x` from (`w` join (select `u`.`t_id` AS `t_id`,`u`.`x` AS `x` from `u`) `d` on(`d`.`t_id` = `w`.`id`))"
+  },
+  {
+   "id": "star_q_join",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_star_q_join AS SELECT u.*, t.a FROM t JOIN u ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_star_q_join` AS select `u`.`id` AS `id`,`u`.`t_id` AS `t_id`,`u`.`x` AS `x`,`u`.`y` AS `y`,`t`.`a` AS `a` from (`t` join `u` on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "col_list",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_col_list AS SELECT id, a FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_col_list` AS select `t`.`id` AS `id`,`t`.`a` AS `a` from `t`"
+  },
+  {
+   "id": "expr_name",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_expr_name AS SELECT a + 1 FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_expr_name` AS select `t`.`a` + 1 AS `a + 1` from `t`"
+  },
+  {
+   "id": "expr_name_spaced",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_expr_name_spaced AS SELECT a+1 FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_expr_name_spaced` AS select `t`.`a` + 1 AS `a+1` from `t`"
+  },
+  {
+   "id": "expr_name_func",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_expr_name_func AS SELECT UPPER(b) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_expr_name_func` AS select ucase(`t`.`b`) AS `UPPER(b)` from `t`"
+  },
+  {
+   "id": "expr_name_literal",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_expr_name_literal AS SELECT 1, 'x', NULL FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_expr_name_literal` AS select 1 AS `1`,'x' AS `x`,NULL AS `NULL` from `t`"
+  },
+  {
+   "id": "expr_name_long",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_expr_name_long AS SELECT a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + 1 FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_expr_name_long` AS select `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + `t`.`a` + 1 AS `Name_exp_1` from `t`"
+  },
+  {
+   "id": "view_columns",
+   "kind": "view",
+   "group": "names",
+   "written": "CREATE VIEW v_view_columns (k, l) AS SELECT id, a FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_view_columns` AS select `t`.`id` AS `k`,`t`.`a` AS `l` from `t`"
+  },
+  {
+   "id": "lit_string_dq",
+   "kind": "view",
+   "group": "literals",
+   "written": "CREATE VIEW v_lit_string_dq AS SELECT \"x\" AS l FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_lit_string_dq` AS select 'x' AS `l` from `t`"
+  },
+  {
+   "id": "lit_string_esc",
+   "kind": "view",
+   "group": "literals",
+   "written": "CREATE VIEW v_lit_string_esc AS SELECT 'it''s', 'a\\'b' FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_lit_string_esc` AS select 'it\\'s' AS `it's`,'a\\'b' AS `a'b` from `t`"
+  },
+  {
+   "id": "lit_introducer",
+   "kind": "view",
+   "group": "literals",
+   "written": "CREATE VIEW v_lit_introducer AS SELECT _latin1'x' AS l FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_lit_introducer` AS select _latin1'x' AS `l` from `t`"
+  },
+  {
+   "id": "lit_numbers",
+   "kind": "view",
+   "group": "literals",
+   "written": "CREATE VIEW v_lit_numbers AS SELECT 1.0, 1e3, 0x41, b'1', TRUE, FALSE FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_lit_numbers` AS select 1.0 AS `1.0`,1e3 AS `1e3`,0x41 AS `0x41`,0x01 AS `b'1'`,1 AS `TRUE`,0 AS `FALSE` from `t`"
+  },
+  {
+   "id": "lit_date",
+   "kind": "view",
+   "group": "literals",
+   "written": "CREATE VIEW v_lit_date AS SELECT DATE '2020-01-01', TIMESTAMP '2020-01-01 00:00:00' FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_lit_date` AS select DATE'2020-01-01' AS `DATE '2020-01-01'`,TIMESTAMP'2020-01-01 00:00:00' AS `TIMESTAMP '2020-01-01 00:00:00'` from `t`"
+  },
+  {
+   "id": "op_ne",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_ne AS SELECT id FROM t WHERE a != 1",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_ne` AS select `t`.`id` AS `id` from `t` where `t`.`a` <> 1"
+  },
+  {
+   "id": "op_ne2",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_ne2 AS SELECT id FROM t WHERE a <> 1",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_ne2` AS select `t`.`id` AS `id` from `t` where `t`.`a` <> 1"
+  },
+  {
+   "id": "op_and_or",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_and_or AS SELECT id FROM t WHERE a = 1 AND b = 'x' OR a = 2",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_and_or` AS select `t`.`id` AS `id` from `t` where `t`.`a` = 1 and `t`.`b` = 'x' or `t`.`a` = 2"
+  },
+  {
+   "id": "op_and_or_paren",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_and_or_paren AS SELECT id FROM t WHERE (a = 1 AND b = 'x') OR (a = 2)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_and_or_paren` AS select `t`.`id` AS `id` from `t` where `t`.`a` = 1 and `t`.`b` = 'x' or `t`.`a` = 2"
+  },
+  {
+   "id": "op_and_chain",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_and_chain AS SELECT id FROM t WHERE a = 1 AND a = 2 AND a = 3",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_and_chain` AS select `t`.`id` AS `id` from `t` where `t`.`a` = 1 and `t`.`a` = 2 and `t`.`a` = 3"
+  },
+  {
+   "id": "op_and_nested",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_and_nested AS SELECT id FROM t WHERE a = 1 AND (a = 2 AND a = 3)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_and_nested` AS select `t`.`id` AS `id` from `t` where `t`.`a` = 1 and `t`.`a` = 2 and `t`.`a` = 3"
+  },
+  {
+   "id": "op_symbols",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_symbols AS SELECT id FROM t WHERE a = 1 && a = 2 || NOT a = 3",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_symbols` AS select `t`.`id` AS `id` from `t` where `t`.`a` = 1 and `t`.`a` = 2 or `t`.`a` <> 3"
+  },
+  {
+   "id": "op_not",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_not AS SELECT id FROM t WHERE NOT (a = 1)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_not` AS select `t`.`id` AS `id` from `t` where `t`.`a` <> 1"
+  },
+  {
+   "id": "op_bang",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_bang AS SELECT id FROM t WHERE !(a = 1)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_bang` AS select `t`.`id` AS `id` from `t` where `t`.`a` <> 1"
+  },
+  {
+   "id": "op_in",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_in AS SELECT id FROM t WHERE a IN (1, 2)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_in` AS select `t`.`id` AS `id` from `t` where `t`.`a` in (1,2)"
+  },
+  {
+   "id": "op_not_in",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_not_in AS SELECT id FROM t WHERE a NOT IN (1, 2)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_not_in` AS select `t`.`id` AS `id` from `t` where `t`.`a` not in (1,2)"
+  },
+  {
+   "id": "op_between",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_between AS SELECT id FROM t WHERE a BETWEEN 1 AND 2",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_between` AS select `t`.`id` AS `id` from `t` where `t`.`a` between 1 and 2"
+  },
+  {
+   "id": "op_like",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_like AS SELECT id FROM t WHERE b LIKE 'x%' ESCAPE '!'",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_like` AS select `t`.`id` AS `id` from `t` where `t`.`b` like 'x%' escape '!'"
+  },
+  {
+   "id": "op_is",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_is AS SELECT id FROM t WHERE a IS NULL OR b IS NOT NULL OR a IS TRUE",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_is` AS select `t`.`id` AS `id` from `t` where `t`.`a` is null or `t`.`b` is not null or `t`.`a` is true"
+  },
+  {
+   "id": "op_mod_div",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_mod_div AS SELECT a MOD 2, a DIV 2, a % 2 FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_mod_div` AS select `t`.`a` MOD 2 AS `a MOD 2`,`t`.`a` DIV 2 AS `a DIV 2`,`t`.`a` MOD 2 AS `a % 2` from `t`"
+  },
+  {
+   "id": "op_arith_paren",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_arith_paren AS SELECT (a + 1) * 2, a + (1 * 2) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_arith_paren` AS select (`t`.`a` + 1) * 2 AS `(a + 1) * 2`,`t`.`a` + 1 * 2 AS `a + (1 * 2)` from `t`"
+  },
+  {
+   "id": "op_unary",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_unary AS SELECT -a, +a, ~a FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_unary` AS select -`t`.`a` AS `-a`,`t`.`a` AS `a`,~`t`.`a` AS `~a` from `t`"
+  },
+  {
+   "id": "op_concat",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_concat AS SELECT b || 'x' FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_concat` AS select `t`.`b` <> 0 or 'x' AS `b || 'x'` from `t`"
+  },
+  {
+   "id": "op_null_safe",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_null_safe AS SELECT id FROM t WHERE a <=> NULL",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_null_safe` AS select `t`.`id` AS `id` from `t` where `t`.`a` <=> NULL"
+  },
+  {
+   "id": "op_case",
+   "kind": "view",
+   "group": "operators",
+   "written": "CREATE VIEW v_op_case AS SELECT CASE a WHEN 1 THEN 'one' ELSE 'other' END, CASE WHEN a > 1 THEN 1 END FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_op_case` AS select case `t`.`a` when 1 then 'one' else 'other' end AS `CASE a WHEN 1 THEN 'one' ELSE 'other' END`,case when `t`.`a` > 1 then 1 end AS `CASE WHEN a > 1 THEN 1 END` from `t`"
+  },
+  {
+   "id": "fn_instr",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_instr AS SELECT INSTR(b, 'x') FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_instr` AS select locate('x',`t`.`b`) AS `INSTR(b, 'x')` from `t`"
+  },
+  {
+   "id": "fn_position",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_position AS SELECT POSITION('x' IN b) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_position` AS select locate('x',`t`.`b`) AS `POSITION('x' IN b)` from `t`"
+  },
+  {
+   "id": "fn_locate",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_locate AS SELECT LOCATE('x', b) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_locate` AS select locate('x',`t`.`b`) AS `LOCATE('x', b)` from `t`"
+  },
+  {
+   "id": "fn_length",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_length AS SELECT LENGTH(b), CHAR_LENGTH(b), CHARACTER_LENGTH(b) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_length` AS select octet_length(`t`.`b`) AS `LENGTH(b)`,char_length(`t`.`b`) AS `CHAR_LENGTH(b)`,char_length(`t`.`b`) AS `CHARACTER_LENGTH(b)` from `t`"
+  },
+  {
+   "id": "fn_substring",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_substring AS SELECT SUBSTRING(b, 2), SUBSTRING(b FROM 2 FOR 3), SUBSTR(b, 2, 3), MID(b, 2, 3) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_substring` AS select substr(`t`.`b`,2) AS `SUBSTRING(b, 2)`,substr(`t`.`b`,2,3) AS `SUBSTRING(b FROM 2 FOR 3)`,substr(`t`.`b`,2,3) AS `SUBSTR(b, 2, 3)`,substr(`t`.`b`,2,3) AS `MID(b, 2, 3)` from `t`"
+  },
+  {
+   "id": "fn_case",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_case AS SELECT UPPER(b), UCASE(b), LOWER(b), LCASE(b) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_case` AS select ucase(`t`.`b`) AS `UPPER(b)`,ucase(`t`.`b`) AS `UCASE(b)`,lcase(`t`.`b`) AS `LOWER(b)`,lcase(`t`.`b`) AS `LCASE(b)` from `t`"
+  },
+  {
+   "id": "fn_now",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_now AS SELECT NOW(), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP(), LOCALTIME, LOCALTIMESTAMP(), NOW(3) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_now` AS select current_timestamp() AS `NOW()`,current_timestamp() AS `CURRENT_TIMESTAMP`,current_timestamp() AS `CURRENT_TIMESTAMP()`,curtime() AS `LOCALTIME`,localtimestamp() AS `LOCALTIMESTAMP()`,current_timestamp(3) AS `NOW(3)` from `t`"
+  },
+  {
+   "id": "fn_dates",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_dates AS SELECT CURDATE(), CURRENT_DATE, CURTIME(), CURRENT_TIME, SYSDATE() FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_dates` AS select curdate() AS `CURDATE()`,curdate() AS `CURRENT_DATE`,curtime() AS `CURTIME()`,curtime() AS `CURRENT_TIME`,sysdate() AS `SYSDATE()` from `t`"
+  },
+  {
+   "id": "fn_users",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_users AS SELECT USER(), CURRENT_USER, CURRENT_USER(), SESSION_USER() FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_users` AS select user() AS `USER()`,current_user() AS `CURRENT_USER`,current_user() AS `CURRENT_USER()`,session_user() AS `SESSION_USER()` from `t`"
+  },
+  {
+   "id": "fn_ifnull",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_ifnull AS SELECT IFNULL(a, 0), NVL(a, 0), COALESCE(a, 0) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_ifnull` AS select ifnull(`t`.`a`,0) AS `IFNULL(a, 0)`,ifnull(`t`.`a`,0) AS `NVL(a, 0)`,coalesce(`t`.`a`,0) AS `COALESCE(a, 0)` from `t`"
+  },
+  {
+   "id": "fn_if",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_if AS SELECT IF(a > 1, 1, 0), NULLIF(a, 1) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_if` AS select if(`t`.`a` > 1,1,0) AS `IF(a > 1, 1, 0)`,nullif(`t`.`a`,1) AS `NULLIF(a, 1)` from `t`"
+  },
+  {
+   "id": "fn_cast",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_cast AS SELECT CAST(a AS CHAR), CAST(b AS SIGNED), CAST(b AS UNSIGNED INTEGER), CAST(a AS DECIMAL(5,2)) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_cast` AS select cast(`t`.`a` as char charset utf8mb4) AS `CAST(a AS CHAR)`,cast(`t`.`b` as signed) AS `CAST(b AS SIGNED)`,cast(`t`.`b` as unsigned) AS `CAST(b AS UNSIGNED INTEGER)`,cast(`t`.`a` as decimal(5,2)) AS `CAST(a AS DECIMAL(5,2))` from `t`"
+  },
+  {
+   "id": "fn_convert",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_convert AS SELECT CONVERT(a, CHAR), CONVERT(b USING latin1) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_convert` AS select cast(`t`.`a` as char charset utf8mb4) AS `CONVERT(a, CHAR)`,convert(`t`.`b` using latin1) AS `CONVERT(b USING latin1)` from `t`"
+  },
+  {
+   "id": "fn_trim",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_trim AS SELECT TRIM(b), TRIM(LEADING 'x' FROM b), LTRIM(b) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_trim` AS select trim(`t`.`b`) AS `TRIM(b)`,trim(leading 'x' from `t`.`b`) AS `TRIM(LEADING 'x' FROM b)`,ltrim(`t`.`b`) AS `LTRIM(b)` from `t`"
+  },
+  {
+   "id": "fn_concat",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_concat AS SELECT CONCAT(b, 'x'), CONCAT_WS(',', b, 'x') FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_concat` AS select concat(`t`.`b`,'x') AS `CONCAT(b, 'x')`,concat_ws(',',`t`.`b`,'x') AS `CONCAT_WS(',', b, 'x')` from `t`"
+  },
+  {
+   "id": "fn_interval",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_interval AS SELECT d + INTERVAL 1 DAY, DATE_ADD(d, INTERVAL 1 DAY), ADDDATE(d, 1) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_interval` AS select `t`.`d` + interval 1 day AS `d + INTERVAL 1 DAY`,`t`.`d` + interval 1 day AS `DATE_ADD(d, INTERVAL 1 DAY)`,`t`.`d` + interval 1 day AS `ADDDATE(d, 1)` from `t`"
+  },
+  {
+   "id": "fn_extract",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_extract AS SELECT EXTRACT(YEAR FROM d), YEAR(d) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_extract` AS select extract(year from `t`.`d`) AS `EXTRACT(YEAR FROM d)`,year(`t`.`d`) AS `YEAR(d)` from `t`"
+  },
+  {
+   "id": "fn_json",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_json AS SELECT JSON_EXTRACT(c, \"$.k\"), JSON_UNQUOTE(JSON_EXTRACT(c, '$.k')), JSON_VALUE(c, '$.k') FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_json` AS select json_extract(`t`.`c`,'$.k') AS `JSON_EXTRACT(c, \"$.k\")`,json_unquote(json_extract(`t`.`c`,'$.k')) AS `JSON_UNQUOTE(JSON_EXTRACT(c, '$.k'))`,json_value(`t`.`c`,'$.k') AS `JSON_VALUE(c, '$.k')` from `t`"
+  },
+  {
+   "id": "fn_user_defined",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_user_defined AS SELECT twice(a), mdbls_rewrites.twice(a) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_user_defined` AS select `twice`(`t`.`a`) AS `twice(a)`,`mdbls_rewrites`.`twice`(`t`.`a`) AS `mdbls_rewrites.twice(a)` from `t`"
+  },
+  {
+   "id": "fn_sequence",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_sequence AS SELECT NEXTVAL(s), NEXT VALUE FOR s, LASTVAL(s) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_sequence` AS select nextval(`mdbls_rewrites`.`s`) AS `NEXTVAL(s)`,nextval(`mdbls_rewrites`.`s`) AS `NEXT VALUE FOR s`,lastval(`mdbls_rewrites`.`s`) AS `LASTVAL(s)` from `t`"
+  },
+  {
+   "id": "fn_math",
+   "kind": "view",
+   "group": "functions",
+   "written": "CREATE VIEW v_fn_math AS SELECT ABS(a), CEIL(e), CEILING(e), POW(a, 2), POWER(a, 2) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_fn_math` AS select abs(`t`.`a`) AS `ABS(a)`,ceiling(`t`.`e`) AS `CEIL(e)`,ceiling(`t`.`e`) AS `CEILING(e)`,pow(`t`.`a`,2) AS `POW(a, 2)`,pow(`t`.`a`,2) AS `POWER(a, 2)` from `t`"
+  },
+  {
+   "id": "agg_count",
+   "kind": "view",
+   "group": "aggregates",
+   "written": "CREATE VIEW v_agg_count AS SELECT COUNT(*), COUNT(1), COUNT(a), COUNT(DISTINCT a) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_agg_count` AS select count(0) AS `COUNT(*)`,count(1) AS `COUNT(1)`,count(`t`.`a`) AS `COUNT(a)`,count(distinct `t`.`a`) AS `COUNT(DISTINCT a)` from `t`"
+  },
+  {
+   "id": "agg_group",
+   "kind": "view",
+   "group": "aggregates",
+   "written": "CREATE VIEW v_agg_group AS SELECT a, SUM(e) FROM t GROUP BY a HAVING SUM(e) > 1",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_agg_group` AS select `t`.`a` AS `a`,sum(`t`.`e`) AS `SUM(e)` from `t` group by `t`.`a` having sum(`t`.`e`) > 1"
+  },
+  {
+   "id": "agg_group_concat",
+   "kind": "view",
+   "group": "aggregates",
+   "written": "CREATE VIEW v_agg_group_concat AS SELECT GROUP_CONCAT(b ORDER BY b DESC SEPARATOR ';') FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_agg_group_concat` AS select group_concat(`t`.`b` order by `t`.`b` DESC separator ';') AS `GROUP_CONCAT(b ORDER BY b DESC SEPARATOR ';')` from `t`"
+  },
+  {
+   "id": "window",
+   "kind": "view",
+   "group": "aggregates",
+   "written": "CREATE VIEW v_window AS SELECT ROW_NUMBER() OVER (ORDER BY id), SUM(a) OVER (PARTITION BY b) FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_window` AS select row_number() over ( order by `t`.`id`) AS `ROW_NUMBER() OVER (ORDER BY id)`,sum(`t`.`a`) over ( partition by `t`.`b`) AS `SUM(a) OVER (PARTITION BY b)` from `t`"
+  },
+  {
+   "id": "window_named",
+   "kind": "view",
+   "group": "aggregates",
+   "written": "CREATE VIEW v_window_named AS SELECT SUM(a) OVER w FROM t WINDOW w AS (ORDER BY id)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_window_named` AS select sum(`t`.`a`) over ( order by `t`.`id`) AS `SUM(a) OVER w` from `t`"
+  },
+  {
+   "id": "join_inner",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_inner AS SELECT t.id FROM t JOIN u ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_inner` AS select `t`.`id` AS `id` from (`t` join `u` on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "join_inner_kw",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_inner_kw AS SELECT t.id FROM t INNER JOIN u ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_inner_kw` AS select `t`.`id` AS `id` from (`t` join `u` on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "join_comma",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_comma AS SELECT t.id FROM t, u WHERE u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_comma` AS select `t`.`id` AS `id` from (`t` join `u`) where `u`.`t_id` = `t`.`id`"
+  },
+  {
+   "id": "join_cross",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_cross AS SELECT t.id FROM t CROSS JOIN u",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_cross` AS select `t`.`id` AS `id` from (`t` join `u`)"
+  },
+  {
+   "id": "join_left",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_left AS SELECT t.id FROM t LEFT JOIN u ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_left` AS select `t`.`id` AS `id` from (`t` left join `u` on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "join_left_outer",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_left_outer AS SELECT t.id FROM t LEFT OUTER JOIN u ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_left_outer` AS select `t`.`id` AS `id` from (`t` left join `u` on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "join_right",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_right AS SELECT t.id FROM u RIGHT JOIN t ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_right` AS select `t`.`id` AS `id` from (`t` left join `u` on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "join_using",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_using AS SELECT id FROM t JOIN w USING (id)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_using` AS select `t`.`id` AS `id` from (`t` join `w` on(`t`.`id` = `w`.`id`))"
+  },
+  {
+   "id": "join_natural",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_natural AS SELECT id FROM t NATURAL JOIN w",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_natural` AS select `t`.`id` AS `id` from (`t` join `w` on(`t`.`id` = `w`.`id`))"
+  },
+  {
+   "id": "join_three",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_three AS SELECT t.id FROM t JOIN u ON u.t_id = t.id JOIN w ON w.id = u.y",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_three` AS select `t`.`id` AS `id` from ((`t` join `u` on(`u`.`t_id` = `t`.`id`)) join `w` on(`w`.`id` = `u`.`y`))"
+  },
+  {
+   "id": "join_nested",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_nested AS SELECT t.id FROM t JOIN (u JOIN w ON w.id = u.y) ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_nested` AS select `t`.`id` AS `id` from (`t` join (`u` join `w` on(`w`.`id` = `u`.`y`)) on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "join_straight",
+   "kind": "view",
+   "group": "joins",
+   "written": "CREATE VIEW v_join_straight AS SELECT t.id FROM t STRAIGHT_JOIN u ON u.t_id = t.id",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join_straight` AS select `t`.`id` AS `id` from (`t` straight_join `u` on(`u`.`t_id` = `t`.`id`))"
+  },
+  {
+   "id": "sub_scalar",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_sub_scalar AS SELECT id, (SELECT MAX(y) FROM u) AS m FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_sub_scalar` AS select `t`.`id` AS `id`,(select max(`u`.`y`) from `u`) AS `m` from `t`"
+  },
+  {
+   "id": "sub_in",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_sub_in AS SELECT id FROM t WHERE id IN (SELECT t_id FROM u)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_sub_in` AS select `t`.`id` AS `id` from `t` where `t`.`id` in (select `u`.`t_id` from `u`)"
+  },
+  {
+   "id": "sub_exists",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_sub_exists AS SELECT id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.t_id = t.id)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_sub_exists` AS select `t`.`id` AS `id` from `t` where exists(select 1 from `u` where `u`.`t_id` = `t`.`id` limit 1)"
+  },
+  {
+   "id": "sub_correlated",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_sub_correlated AS SELECT id, (SELECT COUNT(*) FROM u WHERE u.t_id = t.id) AS n FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_sub_correlated` AS select `t`.`id` AS `id`,(select count(0) from `u` where `u`.`t_id` = `t`.`id`) AS `n` from `t`"
+  },
+  {
+   "id": "sub_derived",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_sub_derived AS SELECT d.id FROM (SELECT id FROM t) AS d",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_sub_derived` AS select `d`.`id` AS `id` from (select `t`.`id` AS `id` from `t`) `d`"
+  },
+  {
+   "id": "cte",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_cte AS WITH c AS (SELECT id FROM t) SELECT id FROM c",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_cte` AS with c as (select `t`.`id` AS `id` from `t`)select `c`.`id` AS `id` from `c`"
+  },
+  {
+   "id": "cte_columns",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_cte_columns AS WITH c (k) AS (SELECT id FROM t) SELECT k FROM c",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_cte_columns` AS with c(`k`) as (select `t`.`id` AS `k` from `t`)select `c`.`k` AS `k` from `c`"
+  },
+  {
+   "id": "cte_recursive",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_cte_recursive AS WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_cte_recursive` AS with recursive r(`n`) as (select 1 AS `n` union all select `r`.`n` + 1 AS `n + 1` from `r` where `r`.`n` < 3)select `r`.`n` AS `n` from `r`"
+  },
+  {
+   "id": "union",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_union AS SELECT id FROM t UNION SELECT id FROM w",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_union` AS select `t`.`id` AS `id` from `t` union select `w`.`id` AS `id` from `w`"
+  },
+  {
+   "id": "union_all",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_union_all AS SELECT id FROM t UNION ALL SELECT id FROM w",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_union_all` AS select `t`.`id` AS `id` from `t` union all select `w`.`id` AS `id` from `w`"
+  },
+  {
+   "id": "except",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_except AS SELECT id FROM t EXCEPT SELECT id FROM w",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_except` AS select `t`.`id` AS `id` from `t` except select `w`.`id` AS `id` from `w`"
+  },
+  {
+   "id": "values",
+   "kind": "view",
+   "group": "subqueries",
+   "written": "CREATE VIEW v_values AS VALUES (1, 2), (3, 4)",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_values` AS values (1,2),(3,4)"
+  },
+  {
+   "id": "order_limit",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_order_limit AS SELECT id FROM t ORDER BY a DESC, id LIMIT 10",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_order_limit` AS select `t`.`id` AS `id` from `t` order by `t`.`a` desc,`t`.`id` limit 10"
+  },
+  {
+   "id": "limit_offset",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_limit_offset AS SELECT id FROM t LIMIT 5 OFFSET 2",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_limit_offset` AS select `t`.`id` AS `id` from `t` limit 2,5"
+  },
+  {
+   "id": "limit_comma",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_limit_comma AS SELECT id FROM t LIMIT 2, 5",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_limit_comma` AS select `t`.`id` AS `id` from `t` limit 2,5"
+  },
+  {
+   "id": "distinct",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_distinct AS SELECT DISTINCT a FROM t",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_distinct` AS select distinct `t`.`a` AS `a` from `t`"
+  },
+  {
+   "id": "no_from",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_no_from AS SELECT 1 AS one",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_no_from` AS select 1 AS `one`"
+  },
+  {
+   "id": "dual",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_dual AS SELECT 1 AS one FROM DUAL",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_dual` AS select 1 AS `one`"
+  },
+  {
+   "id": "check_option",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_check_option AS SELECT id, a FROM t WHERE a > 0 WITH CHECK OPTION",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_check_option` AS select `t`.`id` AS `id`,`t`.`a` AS `a` from `t` where `t`.`a` > 0 WITH CASCADED CHECK OPTION"
+  },
+  {
+   "id": "check_option_local",
+   "kind": "view",
+   "group": "clauses",
+   "written": "CREATE VIEW v_check_option_local AS SELECT id, a FROM t WHERE a > 0 WITH LOCAL CHECK OPTION",
+   "differs": [],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_check_option_local` AS select `t`.`id` AS `id`,`t`.`a` AS `a` from `t` where `t`.`a` > 0 WITH LOCAL CHECK OPTION"
+  },
+  {
+   "id": "chg_col",
+   "kind": "view",
+   "group": "changes",
+   "written": "CREATE VIEW v_chg_col AS SELECT a FROM t",
+   "differs": [
+    "col"
+   ],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_chg_col` AS select `t`.`a` AS `a` from `t`"
+  },
+  {
+   "id": "chg_where",
+   "kind": "view",
+   "group": "changes",
+   "written": "CREATE VIEW v_chg_where AS SELECT id FROM t WHERE a <> 2",
+   "differs": [
+    "op_ne"
+   ],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_chg_where` AS select `t`.`id` AS `id` from `t` where `t`.`a` <> 2"
+  },
+  {
+   "id": "chg_join",
+   "kind": "view",
+   "group": "changes",
+   "written": "CREATE VIEW v_chg_join AS SELECT t.id FROM t LEFT JOIN u ON u.t_id = t.a",
+   "differs": [
+    "join_left"
+   ],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_chg_join` AS select `t`.`id` AS `id` from (`t` left join `u` on(`u`.`t_id` = `t`.`a`))"
+  },
+  {
+   "id": "chg_alias",
+   "kind": "view",
+   "group": "changes",
+   "written": "CREATE VIEW v_chg_alias AS SELECT id AS j FROM t",
+   "differs": [
+    "col_alias"
+   ],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_chg_alias` AS select `t`.`id` AS `j` from `t`"
+  },
+  {
+   "id": "chg_order",
+   "kind": "view",
+   "group": "changes",
+   "written": "CREATE VIEW v_chg_order AS SELECT id FROM t ORDER BY a, id LIMIT 10",
+   "differs": [
+    "order_limit"
+   ],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_chg_order` AS select `t`.`id` AS `id` from `t` order by `t`.`a`,`t`.`id` limit 10"
+  },
+  {
+   "id": "chg_paren",
+   "kind": "view",
+   "group": "changes",
+   "written": "CREATE VIEW v_chg_paren AS SELECT id FROM t WHERE a = 1 AND (b = 'x' OR a = 2)",
+   "differs": [
+    "op_and_or"
+   ],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_chg_paren` AS select `t`.`id` AS `id` from `t` where `t`.`a` = 1 and (`t`.`b` = 'x' or `t`.`a` = 2)"
+  },
+  {
+   "id": "chg_instr",
+   "kind": "view",
+   "group": "changes",
+   "written": "CREATE VIEW v_chg_instr AS SELECT INSTR('x', b) FROM t",
+   "differs": [
+    "fn_instr"
+   ],
+   "server": "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_chg_instr` AS select locate(`t`.`b`,'x') AS `INSTR('x', b)` from `t`"
+  },
+  {
+   "id": "chk_simple",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_simple (a INT, CHECK (a > 0))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_simple` (\n  `a` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`a` > 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_named",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_named (a INT, CONSTRAINT c1 CHECK (a > 0))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_named` (\n  `a` int(11) DEFAULT NULL,\n  CONSTRAINT `c1` CHECK (`a` > 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_column",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_column (a INT CHECK (a > 0))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_column` (\n  `a` int(11) DEFAULT NULL CHECK (`a` > 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_paren",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_paren (a INT, b INT, CHECK ((a > 0) AND (b > 0)))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_paren` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`a` > 0 and `b` > 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_or",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_or (a INT, b INT, CHECK (a > 0 OR b IS NULL OR b = 1))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_or` (\n  `a` int(11) DEFAULT NULL,\n  `b` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`a` > 0 or `b` is null or `b` = 1)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_instr",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_instr (n VARCHAR(20), CHECK (INSTR(n, '@') = 0))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_instr` (\n  `n` varchar(20) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (locate('@',`n`) = 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_length",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_length (n VARCHAR(20), CHECK (LENGTH(n) > 1))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_length` (\n  `n` varchar(20) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (octet_length(`n`) > 1)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_char_length",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_char_length (n VARCHAR(20), CHECK (CHAR_LENGTH(n) > 1))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_char_length` (\n  `n` varchar(20) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (char_length(`n`) > 1)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_in",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_in (e ENUM('a','B'), CHECK (e IN ('a', 'B')))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_in` (\n  `e` enum('a','B') DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`e` in ('a','B'))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_json",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_json (j LONGTEXT, CHECK (JSON_EXTRACT(j, \"$.in\") IS NULL OR JSON_EXTRACT(j, '$.in') >= 1))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_json` (\n  `j` longtext DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (json_extract(`j`,'$.in') is null or json_extract(`j`,'$.in') >= 1)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_json_valid",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_json_valid (j JSON)",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_json_valid` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_json_schema",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_json_schema (j JSON, CHECK (JSON_SCHEMA_VALID('{ \"type\": \"object\" }', j)))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_json_schema` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  CONSTRAINT `CONSTRAINT_1` CHECK (json_schema_valid('{ \"type\": \"object\" }',`j`))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_regexp",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_regexp (n VARCHAR(20), CHECK (n REGEXP '^[a-z]+$'))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_regexp` (\n  `n` varchar(20) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`n` regexp '^[a-z]+$')\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_ne",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_ne (a INT, CHECK (a != 5))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_ne` (\n  `a` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`a` <> 5)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_between",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_between (a INT, CHECK (a BETWEEN 1 AND 10))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_between` (\n  `a` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`a` between 1 and 10)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chk_case",
+   "kind": "table",
+   "group": "checks",
+   "written": "CREATE TABLE x_chk_case (a INT, CHECK (CASE WHEN a > 1 THEN 1 ELSE 0 END = 1))",
+   "differs": [],
+   "server": "CREATE TABLE `x_chk_case` (\n  `a` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (case when `a` > 1 then 1 else 0 end = 1)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_plus",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_plus (a INT, g INT AS (a + 1))",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_plus` (\n  `a` int(11) DEFAULT NULL,\n  `g` int(11) GENERATED ALWAYS AS (`a` + 1) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_stored",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_stored (a INT, g INT AS (a + 1) STORED)",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_stored` (\n  `a` int(11) DEFAULT NULL,\n  `g` int(11) GENERATED ALWAYS AS (`a` + 1) STORED\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_always",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_always (a INT, g INT GENERATED ALWAYS AS (a * 2) VIRTUAL)",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_always` (\n  `a` int(11) DEFAULT NULL,\n  `g` int(11) GENERATED ALWAYS AS (`a` * 2) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_length",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_length (b BLOB, g INT AS (LENGTH(b)))",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_length` (\n  `b` blob DEFAULT NULL,\n  `g` int(11) GENERATED ALWAYS AS (octet_length(`b`)) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_concat",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_concat (a VARCHAR(5), b VARCHAR(5), g VARCHAR(20) AS (CONCAT(a, '-', b)))",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_concat` (\n  `a` varchar(5) DEFAULT NULL,\n  `b` varchar(5) DEFAULT NULL,\n  `g` varchar(20) GENERATED ALWAYS AS (concat(`a`,'-',`b`)) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_json",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_json (j JSON, g VARCHAR(20) AS (JSON_UNQUOTE(JSON_EXTRACT(j, '$.k'))))",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_json` (\n  `j` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`j`)),\n  `g` varchar(20) GENERATED ALWAYS AS (json_unquote(json_extract(`j`,'$.k'))) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_if",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_if (a INT, g INT AS (IF(a > 0, a, NULL)))",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_if` (\n  `a` int(11) DEFAULT NULL,\n  `g` int(11) GENERATED ALWAYS AS (if(`a` > 0,`a`,NULL)) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "gen_date",
+   "kind": "table",
+   "group": "generated",
+   "written": "CREATE TABLE x_gen_date (d DATETIME, g DATE AS (CAST(d AS DATE)))",
+   "differs": [],
+   "server": "CREATE TABLE `x_gen_date` (\n  `d` datetime DEFAULT NULL,\n  `g` date GENERATED ALWAYS AS (cast(`d` as date)) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "def_literal",
+   "kind": "table",
+   "group": "defaults",
+   "written": "CREATE TABLE x_def_literal (a INT DEFAULT 5, b VARCHAR(5) DEFAULT 'x', c DOUBLE DEFAULT 1.0)",
+   "differs": [],
+   "server": "CREATE TABLE `x_def_literal` (\n  `a` int(11) DEFAULT 5,\n  `b` varchar(5) DEFAULT 'x',\n  `c` double DEFAULT 1\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "def_expr",
+   "kind": "table",
+   "group": "defaults",
+   "written": "CREATE TABLE x_def_expr (a INT DEFAULT (1 + 1), u UUID DEFAULT (UUID()))",
+   "differs": [],
+   "server": "CREATE TABLE `x_def_expr` (\n  `a` int(11) DEFAULT (1 + 1),\n  `u` uuid DEFAULT uuid()\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "def_now",
+   "kind": "table",
+   "group": "defaults",
+   "written": "CREATE TABLE x_def_now (a DATETIME DEFAULT NOW(), b TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3))",
+   "differs": [],
+   "server": "CREATE TABLE `x_def_now` (\n  `a` datetime DEFAULT current_timestamp(),\n  `b` timestamp(3) NULL DEFAULT current_timestamp(3) ON UPDATE current_timestamp(3)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "def_bit",
+   "kind": "table",
+   "group": "defaults",
+   "written": "CREATE TABLE x_def_bit (a BIT(1) DEFAULT 0, b BIT(3) DEFAULT b'101', c BOOLEAN DEFAULT TRUE)",
+   "differs": [],
+   "server": "CREATE TABLE `x_def_bit` (\n  `a` bit(1) DEFAULT b'0',\n  `b` bit(3) DEFAULT b'101',\n  `c` tinyint(1) DEFAULT 1\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "def_string_expr",
+   "kind": "table",
+   "group": "defaults",
+   "written": "CREATE TABLE x_def_string_expr (a VARCHAR(40) DEFAULT (CONCAT('a', 'b')))",
+   "differs": [],
+   "server": "CREATE TABLE `x_def_string_expr` (\n  `a` varchar(40) DEFAULT concat('a','b')\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "def_sequence",
+   "kind": "table",
+   "group": "defaults",
+   "written": "CREATE TABLE x_def_sequence (a INT DEFAULT (NEXTVAL(s)))",
+   "differs": [],
+   "server": "CREATE TABLE `x_def_sequence` (\n  `a` int(11) DEFAULT nextval(`mdbls_rewrites`.`s`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "part_hash",
+   "kind": "table",
+   "group": "partitioning",
+   "written": "CREATE TABLE x_part_hash (id INT PRIMARY KEY) PARTITION BY HASH (id) PARTITIONS 2",
+   "differs": [],
+   "server": "CREATE TABLE `x_part_hash` (\n  `id` int(11) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY HASH (`id`)\nPARTITIONS 2"
+  },
+  {
+   "id": "part_range",
+   "kind": "table",
+   "group": "partitioning",
+   "written": "CREATE TABLE x_part_range (id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)",
+   "differs": [],
+   "server": "CREATE TABLE `x_part_range` (\n  `id` int(11) NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (`id`)\n(PARTITION `p0` VALUES LESS THAN (10) ENGINE = InnoDB,\n PARTITION `p1` VALUES LESS THAN MAXVALUE ENGINE = InnoDB)"
+  },
+  {
+   "id": "part_expr",
+   "kind": "table",
+   "group": "partitioning",
+   "written": "CREATE TABLE x_part_expr (id INT, d DATE, PRIMARY KEY (id, d)) PARTITION BY RANGE (YEAR(d)) (PARTITION p0 VALUES LESS THAN (2020), PARTITION p1 VALUES LESS THAN MAXVALUE)",
+   "differs": [],
+   "server": "CREATE TABLE `x_part_expr` (\n  `id` int(11) NOT NULL,\n  `d` date NOT NULL,\n  PRIMARY KEY (`id`,`d`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci\n PARTITION BY RANGE (year(`d`))\n(PARTITION `p0` VALUES LESS THAN (2020) ENGINE = InnoDB,\n PARTITION `p1` VALUES LESS THAN MAXVALUE ENGINE = InnoDB)"
+  },
+  {
+   "id": "chg_chk",
+   "kind": "table",
+   "group": "changes",
+   "written": "CREATE TABLE x_chg_chk (a INT, CHECK (a >= 0))",
+   "differs": [
+    "chk_simple"
+   ],
+   "server": "CREATE TABLE `x_chg_chk` (\n  `a` int(11) DEFAULT NULL,\n  CONSTRAINT `CONSTRAINT_1` CHECK (`a` >= 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chg_gen",
+   "kind": "table",
+   "group": "changes",
+   "written": "CREATE TABLE x_chg_gen (a INT, g INT AS (a + 2))",
+   "differs": [
+    "gen_plus"
+   ],
+   "server": "CREATE TABLE `x_chg_gen` (\n  `a` int(11) DEFAULT NULL,\n  `g` int(11) GENERATED ALWAYS AS (`a` + 2) VIRTUAL\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  },
+  {
+   "id": "chg_def",
+   "kind": "table",
+   "group": "changes",
+   "written": "CREATE TABLE x_chg_def (a INT DEFAULT (1 + 2), u UUID DEFAULT (UUID()))",
+   "differs": [
+    "def_expr"
+   ],
+   "server": "CREATE TABLE `x_chg_def` (\n  `a` int(11) DEFAULT (1 + 2),\n  `u` uuid DEFAULT uuid()\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
+  }
+ ]
+}
