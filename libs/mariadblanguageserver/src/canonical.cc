@@ -282,6 +282,7 @@ struct Scope {
   bool no_star = false;                     // a RIGHT JOIN, USING or NATURAL
   bool barrier = false;                     // ORDER BY of a set operation
   bool expression = false;                  // an expression's table
+  std::string missing_table;                // an expression's table the catalog lacks
   std::set<std::string> aliases;            // explicit select aliases, lower-cased
   bool alias_clause = false;                // in GROUP BY, HAVING, ORDER BY
   std::map<std::string, uint32_t> windows;  // WINDOW w AS (...)
@@ -359,10 +360,13 @@ class Canon {
     }
   }
 
-  // An expression of `table` (the select items of SELECT <text>).
-  Ir expression(uint32_t select_item_list, const Canonical_table *table) {
+  // An expression of `table` (the select items of SELECT <text>);
+  // `missing`: the table the item names when the catalog lacks it.
+  Ir expression(uint32_t select_item_list, const Canonical_table *table,
+                const std::string &missing = {}) {
     Scope s;
     s.expression = true;
+    s.missing_table = missing;
     Scope_table st;
     if (table != nullptr) {
       for (const auto &c : table->columns) st.columns.push_back(c.name);
@@ -1035,6 +1039,9 @@ class Canon {
     for (auto s = m_scopes.rbegin(); s != m_scopes.rend(); ++s) {
       if (s->barrier) fail("unsupported", "a column in the ORDER BY of a set operation");
       if (s->expression) {
+        if (!s->missing_table.empty()) {
+          fail("unknown-table", "the columns of " + s->missing_table + " are not known, for " + written);
+        }
         const Scope_table &t = s->tables[0];
         if (t.known && !has_column(t, col)) fail("unresolved-column", written);
         return column_leaf("", col);
@@ -1765,7 +1772,7 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
       }
       const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
       Canon c(context, p.sql, p.tree, 0);
-      Ir x = c.expression(items, table);
+      Ir x = c.expression(items, table, table == nullptr ? item.table : std::string());
       std::string key = "e" + std::to_string(k_canonical_format) + ":";
       if (!item.column.empty()) {
         if (auto d = default_literal_key(x, table, item.column)) {
@@ -1860,7 +1867,14 @@ bool parse_canonical_request(std::string_view json, Canonical_request *out, std:
       return false;
     }
     Canonical_item it;
-    it.id = v["id"].IsString() ? str(v["id"]) : std::to_string(v["id"].IsInt64() ? v["id"].GetInt64() : 0);
+    if (v["id"].IsString()) {
+      it.id = str(v["id"]);
+    } else {  // a number or another value, echoed as its JSON text
+      rapidjson::StringBuffer buf;
+      rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+      v["id"].Accept(w);
+      it.id = buf.GetString();
+    }
     it.text = str(v["text"]);
     const std::string kind = v.HasMember("kind") ? str(v["kind"]) : "query";
     if (kind == "query") {

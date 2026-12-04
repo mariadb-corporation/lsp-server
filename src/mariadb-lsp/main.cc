@@ -1009,6 +1009,10 @@ std::optional<Options> parse_args(int argc, char **argv) {
     std::cerr << "mariadb-lsp: -p goes with --connection\n";
     return std::nullopt;
   }
+  if (!o.request.empty() && o.command != "canonical") {
+    std::cerr << "mariadb-lsp: --request goes with canonical\n";
+    return std::nullopt;
+  }
   if (o.command == "lsp" || o.command == "connections") {
     if (o.ask_password) {
       std::cerr << "mariadb-lsp: " << o.command << " takes no -p\n";
@@ -1020,11 +1024,11 @@ std::optional<Options> parse_args(int argc, char **argv) {
     }
     return o;
   }
-  if (!o.request.empty() && o.command != "canonical") {
-    std::cerr << "mariadb-lsp: --request goes with canonical\n";
-    return std::nullopt;
-  }
   if (o.command == "canonical") {
+    if (!o.connection.empty() || !o.statements.empty() || !o.edits.empty()) {
+      std::cerr << "mariadb-lsp: canonical takes no --connection, --statements or --edits\n";
+      return std::nullopt;
+    }
     if (o.request.empty() && o.files.size() == 1) o.request = o.files[0];
     if (o.request.empty()) {
       std::cerr << "mariadb-lsp: canonical needs --request FILE (or - for stdin)\n";
