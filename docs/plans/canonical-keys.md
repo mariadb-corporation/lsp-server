@@ -265,11 +265,11 @@ msm's outline has a table's partitioning only as the whole clause, and the serve
 CREATE TABLE` writes it back from what it understood (`generate_partition_syntax`,
 `sql_partition.cc`): expressions printed as for the other kinds, `ENGINE = <the table's>` on
 every partition, partition values computed (`TO_DAYS('2020-01-01')` is `737790`), `NULL`
-first in a `VALUES IN`, `PARTITIONS n` only without a partition list, `WEEK` as `7 DAY`,
-`STARTS` as a `TIMESTAMP`. The clause is parsed after `CREATE TABLE mdbls_canonical
+first in a `VALUES IN`, `PARTITIONS n` only without a partition list. The clause is parsed after `CREATE TABLE mdbls_canonical
 (mdbls_canonical INT)`, `Canon::partitioning` keys it (`p1:` prefix), the expressions through
 the expression rules against the item's `table`. What no rule is sure of (values the server
 computes from the time zone, temporal `COLUMNS` literals, `DATA DIRECTORY`, engine-defined
-options, `SYSTEM_TIME INTERVAL` without `STARTS`) has no key. The fixture has 35 partitioning
+options, every `SYSTEM_TIME INTERVAL`, whose `STARTS` the server writes back in the reading
+session's time zone) has no key. The fixture has 35 partitioning
 cases (`part_*`, `chg_part_*`), collected from a 12.3.2 sandbox; detection is the
 `canonical kinds:` line of `--help`.

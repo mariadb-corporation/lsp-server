@@ -24,6 +24,7 @@
 #include <map>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -129,10 +130,11 @@ std::map<std::string, Canonical_item> table_items(const std::string &sql, Canoni
   if (t == nullptr) return out;
   *table = table_of(*t);
   table->name = "x";
-  auto add = [&](const std::string &id, const std::string &text, const std::string &column) {
+  auto add = [&](const std::string &id, const std::string &text, const std::string &column,
+                 Canonical_kind kind = Canonical_kind::expression) {
     Canonical_item it;
     it.id = id;
-    it.kind = Canonical_kind::expression;
+    it.kind = kind;
     it.text = text;
     it.table = "x";
     it.column = column;
@@ -155,10 +157,7 @@ std::map<std::string, Canonical_item> table_items(const std::string &sql, Canoni
   }
   const std::string pe = partition_expression(t->partitioning);
   if (!pe.empty()) add("part", pe, "");
-  if (!t->partitioning.empty()) {
-    add("partitioning", t->partitioning, "");
-    out["partitioning"].kind = Canonical_kind::partitioning;
-  }
+  if (!t->partitioning.empty()) add("partitioning", t->partitioning, "", Canonical_kind::partitioning);
   return out;
 }
 
@@ -170,7 +169,10 @@ class Rewrite_fixture : public ::testing::TestWithParam<std::string> {};
 
 // For every case of a fixture, what was written and what the server stored
 // give the same key, or both none; and every case named in `differs` gives
-// another key.
+// another key.  Only the cases of k_no_key have none.
+// SYSTEM_TIME INTERVAL ... STARTS: STARTS hangs on the session's time zone.
+const std::set<std::string> k_no_key = {"part_system_time_interval", "part_system_time_auto"};
+
 TEST_P(Rewrite_fixture, written_and_stored_agree) {
   const std::string json = test::read_fixture("../rewrites/" + GetParam());
   rapidjson::Document d;
@@ -179,11 +181,12 @@ TEST_P(Rewrite_fixture, written_and_stored_agree) {
   const Canonical_catalog base = setup_catalog(d["database"].GetString(), d["setup"].GetString());
   ASSERT_EQ(base.tables.size(), 3u);
   std::map<std::string, Case_keys> keys;
-  size_t compared = 0, with_key = 0;
+  size_t compared = 0, with_key = 0, no_key_cases = 0;
   for (const auto &c : d["cases"].GetArray()) {
     const std::string id = c["id"].GetString();
     if (c["server"].IsNull()) continue;
     Case_keys &k = keys[id];
+    if (k_no_key.count(id) > 0) ++no_key_cases;
     for (const bool stored : {false, true}) {
       const std::string sql = c[stored ? "server" : "written"].GetString();
       auto &out = stored ? k.server : k.written;
@@ -205,14 +208,16 @@ TEST_P(Rewrite_fixture, written_and_stored_agree) {
       const auto &s = k.server.at(iid);
       ++compared;
       if (w.key) ++with_key;
+      EXPECT_EQ(!w.key, k_no_key.count(id) > 0) << id << " " << iid << ": " << w.reason << " " << w.detail;
       EXPECT_EQ(w.key, s.key) << id << " " << iid << "\n  written: " << c["written"].GetString()
                               << "\n  reasons: " << w.reason << " " << w.detail << " / " << s.reason
                               << " " << s.detail;
     }
   }
   EXPECT_GT(compared, 140u);
-  // Every pair has a key today: a rule that stops giving one shows here.
-  EXPECT_EQ(with_key, compared);
+  // Every other pair has a key today: a rule that stops giving one shows here.
+  // (Each case of k_no_key a fixture has is one pair, its PARTITION BY clause.)
+  EXPECT_EQ(with_key + no_key_cases, compared);
   for (const auto &c : d["cases"].GetArray()) {
     for (const auto &other : c["differs"].GetArray()) {
       const auto &a = keys[c["id"].GetString()].written;
@@ -558,9 +563,6 @@ TEST(Canonical, partitioning_counts_and_types) {
   EXPECT_SAME_PART("PARTITION BY RANGE (id) SUBPARTITION BY KEY (a) (PARTITION p0 VALUES LESS THAN (5))",
                    "PARTITION BY RANGE (id) SUBPARTITION BY KEY (a) SUBPARTITIONS 1 "
                    "(PARTITION p0 VALUES LESS THAN (5))");
-  EXPECT_SAME_PART("PARTITION BY SYSTEM_TIME INTERVAL 2 WEEK STARTS '2020-1-1' AUTO",
-                   "PARTITION BY SYSTEM_TIME INTERVAL 14 DAY STARTS TIMESTAMP'2020-01-01 00:00:00' AUTO "
-                   "PARTITIONS 2");
   EXPECT_SAME_PART("PARTITION BY SYSTEM_TIME LIMIT 10 (PARTITION p0 HISTORY, PARTITION pn CURRENT)",
                    "PARTITION BY SYSTEM_TIME LIMIT 10 (PARTITION `p0` HISTORY ENGINE = InnoDB, "
                    "PARTITION `pn` CURRENT ENGINE = InnoDB)");
@@ -589,14 +591,20 @@ TEST(Canonical, partitioning_values_and_options) {
                    "PARTITION p2 VALUES LESS THAN (MONTH('2020-12-01') + DAY('2020-01-31')))",
                    "PARTITION BY RANGE (to_days(`dt`)) (PARTITION p0 VALUES LESS THAN (730544), "
                    "PARTITION p1 VALUES LESS THAN (63745056000), PARTITION p2 VALUES LESS THAN (43))");
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5), PARTITION p1 VALUES LESS THAN (MAXVALUE))",
+                   "PARTITION BY RANGE (`id`) (PARTITION `p0` VALUES LESS THAN (5), PARTITION `p1` VALUES LESS THAN MAXVALUE)");
   EXPECT_SAME_PART("PARTITION BY LIST (a) (PARTITION p0 VALUES IN (3, NULL, 1), PARTITION p1 VALUES IN ((2), (4)))",
                    "PARTITION BY LIST (`a`) (PARTITION `p0` VALUES IN (NULL,3,1), PARTITION `p1` VALUES IN (2,4))");
   EXPECT_SAME_PART("PARTITION BY LIST (a) (p0 VALUES IN (1), PARTITION pd DEFAULT)",
                    "PARTITION BY LIST (a) (PARTITION P0 VALUES IN (1), PARTITION pd DEFAULT)");
   EXPECT_SAME_PART("PARTITION BY LIST COLUMNS (s) (PARTITION p0 VALUES IN ('a', 'b'))",
                    "PARTITION BY LIST COLUMNS (`s`) (PARTITION p0 VALUES IN (('a'), ('b')))");
-  EXPECT_SAME_PART("PARTITION BY RANGE COLUMNS (a, s, dt) (PARTITION p0 VALUES LESS THAN (-1, 7, '2020-01-01'))",
-                   "PARTITION BY RANGE COLUMNS (a, s, dt) (PARTITION p0 VALUES LESS THAN (-1, '7', '2020-01-01'))");
+  EXPECT_SAME_PART("PARTITION BY RANGE COLUMNS (a, s, dt) (PARTITION p0 VALUES LESS THAN (-1, '7', '2020-01-01'))",
+                   "PARTITION BY RANGE COLUMNS (`a`, s, dt) (PARTITION p0 VALUES LESS THAN (- 1, '7', '2020-01-01'))");
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) NODEGROUP 65535 MAX_ROWS 0)",
+                   "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5))");
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) NODEGROUP 65537)",
+                   "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) NODEGROUP 1)");
   EXPECT_SAME_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) STORAGE ENGINE = InnoDB "
                    "COMMENT 'x' MAX_ROWS 0 MIN_ROWS = 2 TABLESPACE ts COMMENT = 'y')",
                    "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) MIN_ROWS = 2 COMMENT = 'y' "
@@ -628,9 +636,11 @@ TEST(Canonical, partitioning_reasons) {
   EXPECT_EQ(part_reason("ENGINE = InnoDB PARTITION BY HASH (id)"), "syntax-error");
   EXPECT_EQ(part_reason("PARTITION BY HASH (id) AS SELECT 1"), "syntax-error");
   EXPECT_EQ(part_reason("PARTITION BY HASH (id); PARTITION BY HASH (id)"), "syntax-error");
+  // SYSTEM_TIME INTERVAL: STARTS is written back in the reading session's
+  // time zone; without it the server takes the time of the CREATE.
   EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY"), "unsupported");
-  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY_HOUR STARTS '2020-01-01'"), "unsupported");
-  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY STARTS 5"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY STARTS TIMESTAMP'2020-01-01 00:00:00'"),
+            "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (UNIX_TIMESTAMP('2020-01-01')))"),
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_DAYS('2020-02-30')))"),
@@ -639,7 +649,7 @@ TEST(Canonical, partitioning_reasons) {
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_SECONDS(DATE'2020-01-01 10:00:00')))"),
             "unsupported");
-  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY STARTS TIME'2020-01-01 00:00:00'"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY LIST (a) (PARTITION p0 VALUES IN (MAXVALUE))"), "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (99999999999999999999))"),
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) DATA DIRECTORY = '/x')"),
@@ -655,6 +665,13 @@ TEST(Canonical, partitioning_reasons) {
   EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (dt) (PARTITION p0 VALUES LESS THAN (DATE'2020-01-01'))"),
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (dt) INTERVAL 1 DAY"), "unsupported");
+  // The server takes only a number for an integer column, a string for others.
+  EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (s) (PARTITION p0 VALUES LESS THAN (7))"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (dt) (PARTITION p0 VALUES LESS THAN (20200101))"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (a) (PARTITION p0 VALUES LESS THAN ('7'))"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN "
+                        "((2147483648 * 2147483648) + (2147483648 * 2147483648)))"),
+            "unsupported");
   // A RANGE COLUMNS string for a column without a type is its value either way.
   EXPECT_TRUE(part_key("PARTITION BY RANGE COLUMNS (untyped) (PARTITION p0 VALUES LESS THAN ('5'))"));
 }

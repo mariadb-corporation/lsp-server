@@ -157,16 +157,15 @@ The server writes the clause back from what it understood (`generate_partition_s
   name.
 - `VALUES LESS THAN` and `VALUES IN` of `RANGE` and `LIST` by the integer the server computes
   and writes back: integers, `+`, `-`, `*`, `DIV`, and `TO_DAYS`, `TO_SECONDS`, `YEAR`,
-  `MONTH`, `DAY` of a date literal (`TO_DAYS('2020-01-01')` is `737790`). In `VALUES IN`,
+  `MONTH`, `DAY` of a date literal (`TO_DAYS('2020-01-01')` is `737790`). `VALUES LESS THAN
+  (MAXVALUE)` is `VALUES LESS THAN MAXVALUE`. In `VALUES IN`,
   `NULL` comes first, as the server writes it; the other values keep their order.
 - `COLUMNS` values by value: a string as its value, a number for an integer column as the
-  number, a number for another column as its string (`7` for a `VARCHAR` is `'7'`); `(('a'),
-  ('b'))` and `('a', 'b')` for one column.
+  number; `(('a'), ('b'))` and `('a', 'b')` for one column.
 - Partition options by name, in any order, the last of a name winning: `ENGINE` (the
   server writes the table's own for each partition; the table's engine is not part of this
-  key), `TABLESPACE` and a `MAX_ROWS` or `MIN_ROWS` of 0 dropped as the server drops them.
-- `SYSTEM_TIME INTERVAL n WEEK` is `INTERVAL 7n DAY`, `QUARTER` `3n MONTH`; `STARTS` a date
-  or datetime literal as the `TIMESTAMP` it is.
+  key), `TABLESPACE`, a `MAX_ROWS` or `MIN_ROWS` of 0 and a `NODEGROUP` of 65535 dropped as
+  the server drops them (it keeps `NODEGROUP` modulo 65536).
 
 ## What has no key (`unsupported`)
 
@@ -179,9 +178,12 @@ without its column's `column_type`, or one whose stored form is not plain (tempo
 value the server rounds); a text nested deeper than 4000 levels.
 
 In a `PARTITION BY` clause: a `RANGE` or `LIST` value other than the ones above (as
-`UNIX_TIMESTAMP(...)`, which hangs on the time zone) or past 2^62; a `COLUMNS` value that is
+`UNIX_TIMESTAMP(...)`, which hangs on the time zone) or reaching 2^62; a `COLUMNS` value that is
 no plain string, number or `NULL` (an expression, a temporal literal, a string with a charset
-introducer), and a number for a column without `column_type`; `DATA DIRECTORY`, `INDEX
+introducer), a number for a column without `column_type` or of a type other than an
+integer, and a string for an integer column (the server refuses both); `DATA DIRECTORY`, `INDEX
 DIRECTORY` and engine-defined partition options; options on a partition whose subpartitions
-are listed; `RANGE COLUMNS ... INTERVAL`; `SYSTEM_TIME INTERVAL` without `STARTS` (the server
-takes the time of the `CREATE`), with a compound unit or a value that is no number.
+are listed; `RANGE COLUMNS ... INTERVAL`; every `SYSTEM_TIME INTERVAL`: the server stores `STARTS` as a
+point in time and writes it back in the reading session's time zone, so a deploy and a read in
+different time zones would key differently, and without `STARTS` it takes the time of the
+`CREATE`. `SYSTEM_TIME` alone and `SYSTEM_TIME LIMIT n` have keys.

@@ -23,7 +23,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <map>
 #include <optional>
 #include <set>
@@ -85,6 +84,10 @@ Ir make(std::string op, std::vector<Ir> args) {
 }
 
 bool is_op(const Ir &x, std::string_view op) { return x.call && x.op == op; }
+bool is_null(const Ir &x) { return !x.call && x.op == "NULL"; }
+
+// Not empty, and nothing but the digits 0-9.
+bool all_digits(std::string_view s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string_view::npos; }
 
 void print(const Ir &x, std::string *out) {
   *out += x.op;
@@ -146,8 +149,7 @@ std::optional<Datetime> parse_datetime(std::string_view s) {
     const size_t start = i;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])) != 0) ++i;
     const size_t len = i - start;
-    if (len == 0 || len > (parts.empty() ? 4 : 2)) return std::nullopt;
-    if (parts.empty() && len != 4) return std::nullopt;
+    if (len == 0 || (parts.empty() ? len != 4 : len > 2)) return std::nullopt;
     parts.push_back(std::stoi(std::string(s.substr(start, len))));
     if (i < s.size()) seps.push_back(s[i++]);
   }
@@ -184,13 +186,6 @@ long long to_days(const Datetime &d) {
   const long long doy = (153 * (d.month + (d.month > 2 ? -3 : 9)) + 2) / 5 + d.day - 1;
   const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
   return era * 146097 + doe - 719468 + 719528;
-}
-
-std::string datetime_text(const Datetime &d) {
-  char buf[32];
-  std::snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour,
-                d.minute, d.second);
-  return buf;
 }
 
 // ---------------------------------------------------------------- columns
@@ -479,12 +474,16 @@ class Canon {
   // the form SHOW CREATE TABLE writes back (generate_partition_syntax in the
   // server's sql_partition.cc), with what it folds folded on both sides.
   Ir partitioning(uint32_t partition, const Canonical_table *table, const std::string &missing) {
-    m_part_table = table;
     m_part_columns.clear();
     push_expression_scope(table, missing);
 
     const auto c = kids(partition);  // BY part_type_def opt_num_parts opt_sub_part part_defs
     const Ir type = part_type(c.at(1));
+    m_part_types.clear();
+    for (const auto &name : m_part_columns) {
+      const Canonical_column *col = table == nullptr ? nullptr : find_column(*table, name);
+      m_part_types.push_back(col == nullptr ? std::string() : lower(col->column_type));
+    }
 
     std::optional<unsigned long long> parts;
     if (!empty(c[2])) parts = count(kids(c[2])[1]);
@@ -1752,7 +1751,7 @@ class Canon {
   // A real_ulong_num / ulonglong_num.
   unsigned long long count(uint32_t n) const {
     const std::string t(text(n));
-    if (t.empty() || t.size() > 19 || t.find_first_not_of("0123456789") != std::string::npos) {
+    if (t.size() > 19 || !all_digits(t)) {
       fail("unsupported", "a count the key does not read: " + t);
     }
     return std::stoull(t);
@@ -1788,36 +1787,18 @@ class Canon {
     fail("unsupported", std::string(text(n)));
   }
 
-  // SYSTEM_TIME [INTERVAL n unit STARTS t | LIMIT n] [AUTO]: the server
-  // writes WEEK as 7 DAY, QUARTER as 3 MONTH and STARTS as a TIMESTAMP;
-  // without STARTS it takes the time of the CREATE, which no key knows.
+  // SYSTEM_TIME [INTERVAL n unit [STARTS t] | LIMIT n] [AUTO].  An INTERVAL
+  // has no key: the server stores STARTS as a point in time and writes it
+  // back in the reading session's time zone, and without STARTS it takes
+  // the time of the CREATE.
   Ir system_time(uint32_t n) {
     const auto c = kids(n);
     if (c.empty()) return make("system_time", {});
-    const bool automatic = !empty(c.back());
-    if (is(c[0], "LIMIT")) {
-      return make("system_time", {make("limit", {leaf(std::to_string(count(c[1])))}),
-                                  leaf(automatic ? "auto" : "")});
+    if (!is(c[0], "LIMIT")) {
+      fail("unsupported", "SYSTEM_TIME INTERVAL: its STARTS hangs on the time zone, or on the time of the CREATE");
     }
-    // INTERVAL expr interval opt_versioning_interval_start opt_vers_auto_part
-    const Ir v = ex(c[1]);
-    if (v.call || v.op.empty() || v.op.find_first_not_of("0123456789") != std::string::npos) {
-      fail("unsupported", "an INTERVAL that is not a number: " + std::string(text(c[1])));
-    }
-    static const std::map<std::string, std::pair<std::string, int>> units = {
-        {"year", {"year", 1}},     {"quarter", {"month", 3}}, {"month", {"month", 1}},
-        {"week", {"day", 7}},      {"day", {"day", 1}},       {"hour", {"hour", 1}},
-        {"minute", {"minute", 1}}, {"second", {"second", 1}}};
-    const auto u = units.find(lower(text(c[2])));
-    if (u == units.end()) fail("unsupported", "an INTERVAL unit: " + std::string(text(c[2])));
-    if (v.op.size() > 15) fail("unsupported", "an INTERVAL this long");
-    const std::string step = std::to_string(std::stoull(v.op) * static_cast<unsigned long long>(u->second.second));
-    if (empty(c[3])) fail("unsupported", "SYSTEM_TIME INTERVAL without STARTS: the server takes the time of the CREATE");
-    const Ir start = ex(kids(c[3])[1]);
-    const auto d = date_of(start);
-    if (!d) fail("unsupported", "a STARTS the key does not read: " + std::string(text(c[3])));
-    return make("system_time", {make("interval", {leaf(step), leaf(u->second.first)}),
-                                make("starts", {leaf(datetime_text(*d))}), leaf(automatic ? "auto" : "")});
+    return make("system_time", {make("limit", {leaf(std::to_string(count(c[1])))}),
+                                leaf(empty(c.back()) ? "" : "auto")});
   }
 
   // A date or datetime literal: '2020-01-01', DATE'2020-01-01',
@@ -1849,15 +1830,13 @@ class Canon {
       fail("unsupported", "a partition value the key cannot compute: " + std::string(text(at)));
     };
     constexpr long long lim = 1LL << 62;
-    auto checked = [&](long long v) { return v < -lim || v > lim ? refuse() : v; };
+    // Below 2^62 either way, so that a + b and a - b of two of them fit.
+    auto checked = [&](long long v) { return v <= -lim || v >= lim ? refuse() : v; };
     if (!x.call) {
-      if (x.column || x.op.empty() || x.op.size() > 18 ||
-          x.op.find_first_not_of("0123456789") != std::string::npos) {
-        return refuse();
-      }
+      if (x.column || x.op.size() > 18 || !all_digits(x.op)) return refuse();
       return checked(std::stoll(x.op));
     }
-    if (x.op == "neg" && x.args.size() == 1) return -value_of(x.args[0], at);
+    if (is_op(x, "neg") && x.args.size() == 1) return -value_of(x.args[0], at);
     if (x.args.size() == 2 && (x.op == "+" || x.op == "-" || x.op == "*" || x.op == "div")) {
       const long long a = value_of(x.args[0], at);
       const long long b = value_of(x.args[1], at);
@@ -1896,13 +1875,15 @@ class Canon {
     const auto c = kids(expr_item);
     if (is(c[0], "MAXVALUE_SYM")) fail("unsupported", "MAXVALUE in a value list");
     const Ir x = ex(c[0]);
-    if (!x.call && x.op == "NULL") return x;
+    if (is_null(x)) return x;
     return leaf(std::to_string(value_of(x, c[0])));
   }
 
   // A value of RANGE COLUMNS or LIST COLUMNS for the column at `index`:
   // the server writes an integer column's value as a number and any other
-  // column's as the value's string.
+  // column's as the value's string.  It takes only a number for an integer
+  // column and only a string for a string or temporal one
+  // (ER_WRONG_TYPE_COLUMN_VALUE_ERROR, partition_field_check in sql_type.h).
   Ir column_value(uint32_t expr_item, size_t index) {
     const auto c = kids(expr_item);
     if (is(c[0], "MAXVALUE_SYM")) return leaf("MAXVALUE");
@@ -1915,24 +1896,21 @@ class Canon {
     }
     const std::string &v = x.op;
     if (v == "NULL") return x;
-    if (v.starts_with("'")) return x;  // a string: its value
-    if (v.find_first_not_of("0123456789") == std::string::npos && !v.empty()) {
+    if (v.starts_with("'")) {  // a string: its value
+      if (integral_column(index)) fail("unsupported", "a string for an integer COLUMNS column");
+      return x;
+    }
+    if (all_digits(v)) {
       if (integral_column(index)) return x;
-      if (column_type(index).empty()) {
+      if (m_part_types[index].empty()) {
         fail("unsupported", "a number for a COLUMNS value needs the column's column_type");
       }
-      return leaf(quote_string(v));  // a number for a string or temporal column
+      fail("unsupported", "a number for a COLUMNS column that is not an integer");
     }
     fail("unsupported", "a COLUMNS value the key does not read: " + std::string(text(c[0])));
   }
 
-  std::string column_type(size_t index) const {
-    if (m_part_table == nullptr || index >= m_part_columns.size()) return {};
-    const Canonical_column *col = find_column(*m_part_table, m_part_columns[index]);
-    return col == nullptr ? std::string() : lower(col->column_type);
-  }
-
-  bool integral_column(size_t index) const { return is_integral_type(column_type(index)); }
+  bool integral_column(size_t index) const { return is_integral_type(m_part_types[index]); }
 
   // The values of one part_value_item, ( a, b, ... ), one for each COLUMNS
   // column; `clause` names it in the refusal.
@@ -1965,8 +1943,10 @@ class Canon {
       if (columns) return make("less than", column_row(mc[0], "VALUES LESS THAN"));
       const auto items = list(mc[0], "part_value_expr_item");
       if (items.size() != 1) fail("unsupported", "VALUES LESS THAN with more than one value");
+      // (MAXVALUE) is written back as MAXVALUE.
+      if (is(kids(items[0])[0], "MAXVALUE_SYM")) return make("less than", {leaf("MAXVALUE")});
       Ir x = part_value(items[0]);
-      if (!x.call && x.op == "NULL") fail("unsupported", "VALUES LESS THAN (NULL)");
+      if (is_null(x)) fail("unsupported", "VALUES LESS THAN (NULL)");
       return make("less than", {std::move(x)});
     }
     // VALUES IN part_values_in: part_value_item | ( part_value_list )
@@ -1984,7 +1964,7 @@ class Canon {
       for (const uint32_t t : tuples) {
         for (const uint32_t e : list(t, "part_value_expr_item")) {
           Ir x = part_value(e);
-          if (!x.call && x.op == "NULL") {
+          if (is_null(x)) {
             null = true;
           } else {
             v.push_back(std::move(x));
@@ -2025,9 +2005,12 @@ class Canon {
         (*out)["comment"] = leaf(quote_string(string_value(text(v))));
         continue;
       }
-      const unsigned long long number = count(v);
       std::string option = lower(text(c[0]));
-      if (number == 0 && option != "nodegroup") {
+      unsigned long long number = count(v);
+      // The server keeps NODEGROUP as a uint16 and writes none for 65535
+      // (UNDEF_NODEGROUP), MAX_ROWS and MIN_ROWS none for 0.
+      if (option == "nodegroup") number &= 0xFFFF;
+      if (number == (option == "nodegroup" ? 0xFFFF : 0)) {
         out->erase(option);
       } else {
         (*out)[option] = leaf(std::to_string(number));
@@ -2061,7 +2044,7 @@ class Canon {
       }
     }
     // With its subpartitions listed, the server writes a partition's options
-    // on none of them.
+    // on each subpartition that does not set the option itself: not folded.
     if (!subs.empty() && !options.empty()) {
       fail("unsupported", "options of a partition whose subpartitions are listed");
     }
@@ -2078,9 +2061,10 @@ class Canon {
   int m_nesting = 0;
   std::vector<Scope> m_scopes;
   std::vector<std::vector<Cte>> m_ctes;
-  // partitioning(): the table and the COLUMNS list of its partitioning.
-  const Canonical_table *m_part_table = nullptr;
+  // partitioning(): the COLUMNS list of its partitioning and each column's
+  // column_type, lower-cased ("" when not known).
   std::vector<std::string> m_part_columns;
+  std::vector<std::string> m_part_types;
 };
 
 // ---------------------------------------------------------------- parsing
@@ -2227,7 +2211,7 @@ std::optional<std::string> default_literal_key(const Ir &x, const Canonical_tabl
     if (is_hex) {
       if (lit.size() > 18) not_plain(lit);
       value = std::stoull(lit.substr(2), nullptr, 16);
-    } else if (is_number && lit.find_first_not_of("0123456789") == std::string::npos) {
+    } else if (all_digits(lit)) {
       if (lit.size() > 18) not_plain(lit);
       value = std::stoull(lit);
     } else {
@@ -2260,6 +2244,9 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
   Canonical_result out;
   out.id = item.id;
   Context context(catalog, options, cache);
+  // expression, partitioning: the item's table, or the name the catalog lacks.
+  const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
+  const std::string missing = table == nullptr ? item.table : std::string();
   try {
     if (item.kind == Canonical_kind::query) {
       Parsed p = parse_query(item.text, context);
@@ -2270,9 +2257,8 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
       out.key = std::move(key);
     } else if (item.kind == Canonical_kind::partitioning) {
       Parsed p = parse_partitioning(item.text, context);
-      const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
       Canon c(context, p.sql, p.tree, 0);
-      Ir x = c.partitioning(p.at, table, table == nullptr ? item.table : std::string());
+      Ir x = c.partitioning(p.at, table, missing);
       std::string key = key_prefix('p');
       print(x, &key);
       out.key = std::move(key);
@@ -2285,9 +2271,8 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
           p.tree.end(spec) != p.tree.end(items)) {
         fail("syntax-error", "not an expression");
       }
-      const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
       Canon c(context, p.sql, p.tree, 0);
-      Ir x = c.expression(items, table, table == nullptr ? item.table : std::string());
+      Ir x = c.expression(items, table, missing);
       std::string key = key_prefix('e');
       if (!item.column.empty()) {
         if (auto d = default_literal_key(x, table, item.column)) {
@@ -2319,7 +2304,7 @@ struct Kind_name {
   Canonical_kind kind;
 };
 
-// The request's `kind` spellings, in the order of Canonical_kind.
+// The request's `kind` spellings.
 constexpr Kind_name k_kinds[] = {
     {"query", Canonical_kind::query},
     {"expression", Canonical_kind::expression},
