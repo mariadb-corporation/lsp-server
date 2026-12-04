@@ -51,6 +51,42 @@ class Canonical_test(unittest.TestCase):
         r = run_cli("--help")
         self.assertTrue(any(line.startswith("  canonical ") for line in (r.stdout + r.stderr).splitlines()))
 
+    def test_help_lists_the_kinds(self):
+        # msm detects the partitioning kind by this line.
+        r = run_cli("--help")
+        kinds = [line.split(":", 1)[1].split() for line in r.stdout.splitlines()
+                 if line.strip().startswith("canonical kinds:")]
+        self.assertEqual(kinds, [["query", "expression", "partitioning"]])
+
+    def test_partitioning(self):
+        # The outline's partitioning text against the server's SHOW CREATE TABLE form.
+        request = {
+            "format": 1,
+            "database": "shop",
+            "tables": [{"name": "t", "columns": [{"name": "id", "column_type": "int(11)"}]}],
+            "items": [
+                {"id": "w", "kind": "partitioning", "table": "t",
+                 "text": "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), "
+                         "PARTITION p1 VALUES LESS THAN MAXVALUE)"},
+                {"id": "s", "kind": "partitioning", "table": "t",
+                 "text": "PARTITION BY RANGE (`id`) (PARTITION `p0` VALUES LESS THAN (10) ENGINE = InnoDB, "
+                         "PARTITION `p1` VALUES LESS THAN MAXVALUE ENGINE = InnoDB)"},
+                {"id": "c", "kind": "partitioning", "table": "t",
+                 "text": "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (11), "
+                         "PARTITION p1 VALUES LESS THAN MAXVALUE)"},
+                {"id": "u", "kind": "partitioning", "table": "t",
+                 "text": "PARTITION BY SYSTEM_TIME INTERVAL 1 DAY"},
+            ],
+        }
+        r = run_cli("canonical", "-", stdin=json.dumps(request))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        by_id = {i["id"]: i for i in json.loads(r.stdout)["items"]}
+        self.assertIsNotNone(by_id["w"]["key"])
+        self.assertEqual(by_id["w"]["key"], by_id["s"]["key"])
+        self.assertNotEqual(by_id["w"]["key"], by_id["c"]["key"])
+        self.assertIsNone(by_id["u"]["key"])
+        self.assertEqual(by_id["u"]["reason"], "unsupported")
+
     def check(self, out):
         self.assertEqual(out["format"], 1)
         by_id = {i["id"]: i for i in out["items"]}
@@ -84,6 +120,9 @@ class Canonical_test(unittest.TestCase):
         self.assertIn("format", r.stderr)
         r = run_cli("canonical")
         self.assertEqual(r.returncode, 2)
+        r = run_cli("canonical", "-", stdin='{"format": 1, "items": [{"id": 1, "kind": "nosuch", "text": ""}]}')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("partitioning", r.stderr)
 
 
 if __name__ == "__main__":

@@ -63,7 +63,11 @@ struct Canonical_catalog {
   std::string charset = "utf8mb4";
 };
 
-enum class Canonical_kind : uint8_t { query, expression };
+enum class Canonical_kind : uint8_t { query, expression, partitioning };
+
+// The item kinds this binary keys, as the `canonical kinds:` line of --help
+// lists them, separated by blanks.
+constexpr const char *k_canonical_kinds = "query expression partitioning";
 
 struct Canonical_item {
   std::string id;
@@ -71,8 +75,8 @@ struct Canonical_item {
   std::string text;
   // query: the view's column list, if it has one.
   std::optional<std::vector<std::string>> columns;
-  // expression: the table whose columns it names, and the column whose
-  // DEFAULT or ON UPDATE it is, if it is one.
+  // expression, partitioning: the table whose columns it names; expression:
+  // the column whose DEFAULT or ON UPDATE it is, if it is one.
   std::string table;
   std::string column;
 };

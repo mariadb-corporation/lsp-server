@@ -5,7 +5,9 @@ form a MariaDB server stored. Requested by msm_plugin (mariadb-shell-plugins), 2
 for its drift check `msm.compare_live_schema` (plugins #175). The user approved implementing
 it. Status: implemented (steps 1–4 of section 10): `libs/mariadblanguageserver/src/canonical.cc`,
 the command and its format in [../canonical-format.md](../canonical-format.md). Step 5, a 13.x
-fixture, is still to do.
+fixture, is still to do. A third item kind, `partitioning` (a table's whole `PARTITION BY`
+clause), was asked for by msm on 2026-12-04 and approved by the user: msm cannot send the
+expression alone without reading SQL outside the parser. It is in section 12.
 
 ## 1. Why
 
@@ -256,3 +258,18 @@ difference, a null key leaves it uncertain. Without the command, the result is t
   look changed, never a changed one look the same.
 - **`EXPLAIN EXTENDED`**, the server-side alternative msm could offer as a slow optional task
   for views, stays out of scope here.
+
+## 12. `PARTITION BY` clauses (`kind: partitioning`)
+
+msm's outline has a table's partitioning only as the whole clause, and the server's `SHOW
+CREATE TABLE` writes it back from what it understood (`generate_partition_syntax`,
+`sql_partition.cc`): expressions printed as for the other kinds, `ENGINE = <the table's>` on
+every partition, partition values computed (`TO_DAYS('2020-01-01')` is `737790`), `NULL`
+first in a `VALUES IN`, `PARTITIONS n` only without a partition list, `WEEK` as `7 DAY`,
+`STARTS` as a `TIMESTAMP`. The clause is parsed after `CREATE TABLE mdbls_canonical
+(mdbls_canonical INT)`, `Canon::partitioning` keys it (`p1:` prefix), the expressions through
+the expression rules against the item's `table`. What no rule is sure of (values the server
+computes from the time zone, temporal `COLUMNS` literals, `DATA DIRECTORY`, engine-defined
+options, `SYSTEM_TIME INTERVAL` without `STARTS`) has no key. The fixture has 35 partitioning
+cases (`part_*`, `chg_part_*`), collected from a 12.3.2 sandbox; detection is the
+`canonical kinds:` line of `--help`.

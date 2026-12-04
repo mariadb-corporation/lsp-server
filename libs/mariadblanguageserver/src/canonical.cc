@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <map>
 #include <optional>
 #include <set>
@@ -126,6 +127,70 @@ std::string integer_value(std::string_view tok) {
   size_t i = 0;
   while (i + 1 < tok.size() && tok[i] == '0') ++i;
   return std::string(tok.substr(i));
+}
+
+// ---------------------------------------------------------------- dates
+
+struct Datetime {
+  int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+};
+
+// 'YYYY-M-D' or 'YYYY-M-D h:m:s' (one or two digits each but the year), a
+// valid date: what the server reads the same in every sql_mode and time
+// zone.  Anything else, fractions of a second too, is no date here.
+std::optional<Datetime> parse_datetime(std::string_view s) {
+  std::vector<int> parts;
+  std::vector<char> seps;
+  size_t i = 0;
+  while (i < s.size()) {
+    const size_t start = i;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])) != 0) ++i;
+    const size_t len = i - start;
+    if (len == 0 || len > (parts.empty() ? 4 : 2)) return std::nullopt;
+    if (parts.empty() && len != 4) return std::nullopt;
+    parts.push_back(std::stoi(std::string(s.substr(start, len))));
+    if (i < s.size()) seps.push_back(s[i++]);
+  }
+  static const std::string k_date = "--", k_datetime = "-- ::";
+  const std::string got(seps.begin(), seps.end());
+  if (!(parts.size() == 3 && got == k_date) && !(parts.size() == 6 && got == k_datetime)) {
+    return std::nullopt;
+  }
+  Datetime d;
+  d.year = parts[0];
+  d.month = parts[1];
+  d.day = parts[2];
+  if (parts.size() == 6) {
+    d.hour = parts[3];
+    d.minute = parts[4];
+    d.second = parts[5];
+  }
+  static const int k_days[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  const bool leap = (d.year % 4 == 0 && d.year % 100 != 0) || d.year % 400 == 0;
+  if (d.year < 1 || d.month < 1 || d.month > 12 || d.day < 1 ||
+      d.day > (d.month == 2 && !leap ? 28 : k_days[d.month - 1]) || d.hour > 23 ||
+      d.minute > 59 || d.second > 59) {
+    return std::nullopt;
+  }
+  return d;
+}
+
+// TO_DAYS(): the days since year 0 (TO_DAYS('1970-01-01') is 719528).
+long long to_days(const Datetime &d) {
+  // days_from_civil, H. Hinnant
+  const long long y = d.month <= 2 ? d.year - 1 : d.year;
+  const long long era = y / 400;
+  const long long yoe = y - era * 400;
+  const long long doy = (153 * (d.month + (d.month > 2 ? -3 : 9)) + 2) / 5 + d.day - 1;
+  const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468 + 719528;
+}
+
+std::string datetime_text(const Datetime &d) {
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d:%02d", d.year, d.month, d.day, d.hour,
+                d.minute, d.second);
+  return buf;
 }
 
 // ---------------------------------------------------------------- functions
@@ -385,6 +450,74 @@ class Canon {
     m_scopes.pop_back();
     if (items.size() == 1) return std::move(items[0]);
     return make("list", std::move(items));
+  }
+
+  // A table's PARTITION BY clause (the `partition` node after PARTITION):
+  // the form SHOW CREATE TABLE writes back (generate_partition_syntax in the
+  // server's sql_partition.cc), with what it folds folded on both sides.
+  Ir partitioning(uint32_t partition, const Canonical_table *table, const std::string &missing) {
+    m_part_table = table;
+    m_part_missing = missing;
+    Scope s;
+    s.expression = true;
+    s.missing_table = missing;
+    Scope_table st;
+    if (table != nullptr) {
+      for (const auto &c : table->columns) st.columns.push_back(c.name);
+      st.known = true;
+    }
+    s.tables.push_back(std::move(st));
+    m_scopes.push_back(std::move(s));
+
+    const auto c = kids(partition);  // BY part_type_def opt_num_parts opt_sub_part part_defs
+    const uint32_t type_def = c.at(1);
+    const Ir type = part_type(type_def);
+    const auto tc = kids(type_def);
+    const std::string_view kind = name(tc[0]) == "opt_linear" ? name(tc[1]) : name(tc[0]);
+    m_part_columns.clear();
+    for (const uint32_t k : tc) {
+      if (is(k, "part_column_list")) m_part_columns = field_names(kids(k)[2]);
+    }
+
+    std::optional<unsigned long long> parts;
+    if (!empty(c[2])) parts = count(kids(c[2])[1]);
+    std::optional<Ir> sub;
+    std::optional<unsigned long long> subparts;
+    if (!empty(c[3])) {
+      const auto sc = kids(c[3]);
+      const bool linear = !empty(sc[2]);
+      if (is(sc[3], "HASH_SYM")) {
+        sub = make(linear ? "linear hash" : "hash", {ex(kids(sc[4])[1])});
+      } else {  // KEY opt_key_algo ( sub_part_field_list )
+        sub = make(linear ? "linear key" : "key", {key_algorithm(sc[4]), names_ir(field_names(sc[6]))});
+      }
+      if (!empty(sc.back())) subparts = count(kids(sc.back())[1]);
+    }
+
+    std::vector<Ir> defs;
+    bool listed_subparts = false;
+    if (!empty(c[4])) {
+      for (const uint32_t d : list(kids(c[4])[1], "part_definition")) {
+        defs.push_back(part_definition(d, &listed_subparts));
+      }
+    }
+    m_scopes.pop_back();
+
+    // PARTITIONS n is written back only without a list of partitions, and
+    // then also when it is the default: 1, 2 for SYSTEM_TIME.
+    std::vector<Ir> out{type};
+    if (defs.empty()) {
+      const unsigned long long n = parts.value_or(kind == "SYSTEM_TIME_SYM" ? 2 : 1);
+      out.push_back(make("partitions", {leaf(std::to_string(n))}));
+    }
+    if (sub) {
+      out.push_back(*sub);
+      if (!listed_subparts) {
+        out.push_back(make("subpartitions", {leaf(std::to_string(subparts.value_or(1)))}));
+      }
+    }
+    if (!defs.empty()) out.push_back(make("defs", std::move(defs)));
+    return make("partition", std::move(out));
   }
 
  private:
@@ -1589,6 +1722,361 @@ class Canon {
     fail("unsupported", std::string(text(n)));
   }
 
+  // ------------------------------------------------------------ partitioning
+
+  // The column names of a partitioning field list, lower-cased, each one
+  // the table's.
+  std::vector<std::string> field_names(uint32_t n) {
+    std::vector<std::string> out;
+    for (const uint32_t x : collect(n, [&](uint32_t x) { return is(x, "ident"); })) {
+      std::string col = lower(ident(x));
+      if (m_part_table != nullptr) {
+        const bool found = std::any_of(m_part_table->columns.begin(), m_part_table->columns.end(),
+                                       [&](const Canonical_column &c) { return iequals(c.name, col); });
+        if (!found) fail("unresolved-column", col);
+      } else if (!m_part_missing.empty()) {
+        fail("unknown-table", m_part_missing);
+      }
+      out.push_back(std::move(col));
+    }
+    return out;
+  }
+
+  // A real_ulong_num / ulonglong_num.
+  unsigned long long count(uint32_t n) const {
+    const std::string t(text(n));
+    if (t.empty() || t.size() > 19 || t.find_first_not_of("0123456789") != std::string::npos) {
+      fail("unsupported", "a count the key does not read: " + t);
+    }
+    return std::stoull(t);
+  }
+
+  // opt_key_algo: ALGORITHM = 2 and MYSQL55 are the default, written as
+  // nothing; 1 is MYSQL51.
+  Ir key_algorithm(uint32_t n) const {
+    const auto c = kids(n);
+    if (c.empty()) return leaf("default");
+    std::string a = upper(text(c[2]));
+    if (a == "1") a = "MYSQL51";
+    if (a == "2" || a == "MYSQL55") a = "default";
+    return leaf(a);
+  }
+
+  Ir part_type(uint32_t n) {
+    const auto c = kids(n);
+    const std::string s = sig(n);
+    if (s == "opt_linear KEY_SYM opt_key_algo '(' part_field_list ')'") {
+      return make(empty(c[0]) ? "key" : "linear key", {key_algorithm(c[2]), names_ir(field_names(c[4]))});
+    }
+    if (s == "opt_linear HASH_SYM part_func") {
+      return make(empty(c[0]) ? "hash" : "linear hash", {ex(kids(c[2])[1])});
+    }
+    const std::string kind = is(c[0], "RANGE_SYM") ? "range" : "list";
+    if (s == "RANGE_SYM part_func" || s == "LIST_SYM part_func") {
+      return make(kind, {ex(kids(c[1])[1])});
+    }
+    if (s == "RANGE_SYM part_column_list" || s == "LIST_SYM part_column_list") {
+      const auto pc = kids(c[1]);  // COLUMNS ( part_field_list ) opt_part_interval
+      if (!empty(pc[4])) fail("unsupported", "RANGE COLUMNS ... INTERVAL");
+      return make(kind + " columns", {names_ir(field_names(pc[2]))});
+    }
+    if (s == "SYSTEM_TIME_SYM opt_versioning_rotation") return system_time(c[1]);
+    fail("unsupported", std::string(text(n)));
+  }
+
+  // SYSTEM_TIME [INTERVAL n unit STARTS t | LIMIT n] [AUTO]: the server
+  // writes WEEK as 7 DAY, QUARTER as 3 MONTH and STARTS as a TIMESTAMP;
+  // without STARTS it takes the time of the CREATE, which no key knows.
+  Ir system_time(uint32_t n) {
+    const auto c = kids(n);
+    if (c.empty()) return make("system_time", {});
+    const bool automatic = !empty(c.back());
+    if (is(c[0], "LIMIT")) {
+      return make("system_time", {make("limit", {leaf(std::to_string(count(c[1])))}),
+                                  leaf(automatic ? "auto" : "")});
+    }
+    // INTERVAL expr interval opt_versioning_interval_start opt_vers_auto_part
+    const Ir v = ex(c[1]);
+    if (v.call || v.op.empty() || v.op.find_first_not_of("0123456789") != std::string::npos) {
+      fail("unsupported", "an INTERVAL that is not a number: " + std::string(text(c[1])));
+    }
+    static const std::map<std::string, std::pair<std::string, int>> units = {
+        {"year", {"year", 1}},     {"quarter", {"month", 3}}, {"month", {"month", 1}},
+        {"week", {"day", 7}},      {"day", {"day", 1}},       {"hour", {"hour", 1}},
+        {"minute", {"minute", 1}}, {"second", {"second", 1}}};
+    const auto u = units.find(lower(text(c[2])));
+    if (u == units.end()) fail("unsupported", "an INTERVAL unit: " + std::string(text(c[2])));
+    if (v.op.size() > 15) fail("unsupported", "an INTERVAL this long");
+    const std::string step = std::to_string(std::stoull(v.op) * static_cast<unsigned long long>(u->second.second));
+    if (empty(c[3])) fail("unsupported", "SYSTEM_TIME INTERVAL without STARTS: the server takes the time of the CREATE");
+    const Ir start = ex(kids(c[3])[1]);
+    const auto d = date_of(start);
+    if (!d) fail("unsupported", "a STARTS the key does not read: " + std::string(text(c[3])));
+    return make("system_time", {make("interval", {leaf(step), leaf(u->second.first)}),
+                                make("starts", {leaf(datetime_text(*d))}), leaf(automatic ? "auto" : "")});
+  }
+
+  // A date or datetime literal: '2020-01-01', DATE'2020-01-01',
+  // TIMESTAMP'2020-01-01 00:00:00'.
+  static std::optional<Datetime> date_of(const Ir &x) {
+    if (x.call || x.column) return std::nullopt;
+    std::string_view s = x.op;
+    for (const std::string_view p : {"DATE_SYM", "TIMESTAMP", "TIME_SYM"}) {
+      if (s.starts_with(p)) s.remove_prefix(p.size());
+    }
+    if (s.size() < 2 || s.front() != '\'' || s.back() != '\'') return std::nullopt;
+    s = s.substr(1, s.size() - 2);
+    if (s.find('\\') != std::string_view::npos) return std::nullopt;
+    return parse_datetime(s);
+  }
+
+  // The integer the server computes for a RANGE or LIST value (it writes
+  // that number back): integers, + - * DIV, and TO_DAYS, TO_SECONDS, YEAR,
+  // MONTH, DAY of a date literal.  Anything else, and a value past 2^62
+  // either way, has no key.
+  long long value_of(const Ir &x, uint32_t at) const {
+    auto refuse = [&]() -> long long {
+      fail("unsupported", "a partition value the key cannot compute: " + std::string(text(at)));
+    };
+    constexpr long long lim = 1LL << 62;
+    auto checked = [&](long long v) { return v < -lim || v > lim ? refuse() : v; };
+    if (!x.call) {
+      if (x.column || x.op.empty() || x.op.size() > 18 ||
+          x.op.find_first_not_of("0123456789") != std::string::npos) {
+        return refuse();
+      }
+      return checked(std::stoll(x.op));
+    }
+    if (x.op == "neg" && x.args.size() == 1) return -value_of(x.args[0], at);
+    if (x.args.size() == 2 && (x.op == "+" || x.op == "-" || x.op == "*" || x.op == "div")) {
+      const long long a = value_of(x.args[0], at);
+      const long long b = value_of(x.args[1], at);
+      if (x.op == "+") return checked(a + b);
+      if (x.op == "-") return checked(a - b);
+      if (x.op == "*") {
+        if (a != 0 && (b > lim / (a < 0 ? -a : a) || b < -lim / (a < 0 ? -a : a))) return refuse();
+        return checked(a * b);
+      }
+      return b == 0 ? refuse() : a / b;
+    }
+    const Ir *arg = nullptr;
+    std::string fn;
+    if (x.op == "f:Item_func_to_days" || x.op == "f:Item_func_to_seconds") {
+      if (x.args.size() == 1) arg = &x.args[0];
+      fn = x.op;
+    } else if (x.op == "g:function_call_keyword" && x.args.size() == 4) {
+      arg = &x.args[2];
+      fn = x.args[0].op;
+    }
+    if (arg == nullptr) return refuse();
+    const auto d = date_of(*arg);
+    if (!d) return refuse();
+    if (fn == "f:Item_func_to_days") return to_days(*d);
+    if (fn == "f:Item_func_to_seconds") {
+      return to_days(*d) * 86400 + d->hour * 3600 + d->minute * 60 + d->second;
+    }
+    if (fn == "YEAR_SYM") return d->year;
+    if (fn == "MONTH_SYM") return d->month;
+    if (fn == "DAY_SYM") return d->day;
+    return refuse();
+  }
+
+  // A value of RANGE or LIST (without COLUMNS): NULL or the number.
+  Ir part_value(uint32_t expr_item) {
+    const auto c = kids(expr_item);
+    if (is(c[0], "MAXVALUE_SYM")) fail("unsupported", "MAXVALUE in a value list");
+    const Ir x = ex(c[0]);
+    if (!x.call && x.op == "NULL") return x;
+    return leaf(std::to_string(value_of(x, c[0])));
+  }
+
+  // A value of RANGE COLUMNS or LIST COLUMNS for the column at `index`:
+  // the server writes an integer column's value as a number and any other
+  // column's as the value's string.
+  Ir column_value(uint32_t expr_item, size_t index) {
+    const auto c = kids(expr_item);
+    if (is(c[0], "MAXVALUE_SYM")) return leaf("MAXVALUE");
+    const Ir x = ex(c[0]);
+    if (x.call || x.column) {
+      if (is_op(x, "neg") && x.args.size() == 1 && !x.args[0].call && integral_column(index)) {
+        return leaf(std::to_string(value_of(x, c[0])));
+      }
+      fail("unsupported", "a COLUMNS value that is not a literal: " + std::string(text(c[0])));
+    }
+    const std::string &v = x.op;
+    if (v == "NULL") return x;
+    if (v.starts_with("'")) return x;  // a string: its value
+    if (v.find_first_not_of("0123456789") == std::string::npos && !v.empty()) {
+      if (integral_column(index)) return x;
+      if (column_type(index).empty()) {
+        fail("unsupported", "a number for a COLUMNS value needs the column's column_type");
+      }
+      return leaf(quote_string(v));  // a number for a string or temporal column
+    }
+    fail("unsupported", "a COLUMNS value the key does not read: " + std::string(text(c[0])));
+  }
+
+  std::string column_type(size_t index) const {
+    if (m_part_table == nullptr || index >= m_part_columns.size()) return {};
+    for (const auto &col : m_part_table->columns) {
+      if (iequals(col.name, m_part_columns[index])) return lower(col.column_type);
+    }
+    return {};
+  }
+
+  bool integral_column(size_t index) const {
+    const std::string t = column_type(index);
+    for (const std::string_view p : {"tinyint", "smallint", "mediumint", "int", "bigint"}) {
+      if (t.starts_with(p)) return true;
+    }
+    return false;
+  }
+
+  // The values of one part_value_item: ( a, b, ... ).
+  std::vector<uint32_t> value_items(uint32_t part_value_item) const {
+    return list(part_value_item, "part_value_expr_item");
+  }
+
+  // VALUES LESS THAN / VALUES IN / CURRENT / HISTORY / DEFAULT.
+  Ir part_values(uint32_t n) {
+    const auto c = kids(n);
+    if (c.empty()) return leaf("");
+    const std::string_view first = name(c[0]);
+    if (first == "CURRENT_SYM") return leaf("current");
+    if (first == "HISTORY_SYM") return leaf("history");
+    if (first == "DEFAULT") return leaf("default");
+    const bool columns = !m_part_columns.empty();
+    if (first == "VALUES_LESS_SYM") {
+      const uint32_t m = c[2];  // part_func_max
+      const auto mc = kids(m);
+      if (is(mc[0], "MAXVALUE_SYM")) {
+        if (columns) fail("unsupported", "MAXVALUE without parentheses for COLUMNS");
+        return make("less than", {leaf("MAXVALUE")});
+      }
+      const auto items = value_items(mc[0]);
+      std::vector<Ir> v;
+      if (!columns) {
+        if (items.size() != 1) fail("unsupported", "VALUES LESS THAN with more than one value");
+        v.push_back(part_value(items[0]));
+        if (!v[0].call && v[0].op == "NULL") fail("unsupported", "VALUES LESS THAN (NULL)");
+      } else {
+        if (items.size() != m_part_columns.size()) {
+          fail("unsupported", "VALUES LESS THAN with a value count other than the columns'");
+        }
+        for (size_t i = 0; i < items.size(); ++i) v.push_back(column_value(items[i], i));
+      }
+      return make("less than", std::move(v));
+    }
+    // VALUES IN part_values_in: part_value_item | ( part_value_list )
+    const auto in = kids(c[1]);
+    std::vector<uint32_t> tuples;
+    if (in.size() == 1) {
+      tuples.push_back(in[0]);
+    } else {
+      tuples = list(in[1], "part_value_item");
+    }
+    std::vector<Ir> v;
+    if (!columns) {
+      // The server writes NULL first, the rest as written.
+      bool null = false;
+      for (const uint32_t t : tuples) {
+        for (const uint32_t e : value_items(t)) {
+          Ir x = part_value(e);
+          if (!x.call && x.op == "NULL") {
+            null = true;
+          } else {
+            v.push_back(std::move(x));
+          }
+        }
+      }
+      if (null) v.insert(v.begin(), leaf("NULL"));
+      return make("in", std::move(v));
+    }
+    if (m_part_columns.size() == 1) {  // ('a', 'b') and (('a'), ('b')) alike
+      for (const uint32_t t : tuples) {
+        for (const uint32_t e : value_items(t)) v.push_back(column_value(e, 0));
+      }
+      return make("in", std::move(v));
+    }
+    for (const uint32_t t : tuples) {
+      const auto items = value_items(t);
+      if (items.size() != m_part_columns.size()) {
+        fail("unsupported", "VALUES IN with a value count other than the columns'");
+      }
+      std::vector<Ir> row;
+      for (size_t i = 0; i < items.size(); ++i) row.push_back(column_value(items[i], i));
+      v.push_back(make("row", std::move(row)));
+    }
+    return make("in", std::move(v));
+  }
+
+  // A partition's or subpartition's options, by name, the last of a name
+  // winning.  The server writes ENGINE for each partition, the table's (all
+  // must be the same), and drops TABLESPACE and a MAX_ROWS or MIN_ROWS of 0.
+  void part_options(uint32_t n, std::map<std::string, Ir> *out) {
+    for (const uint32_t o : collect(n, [&](uint32_t x) {
+           return is(x, "server_part_option") || is(x, "engine_defined_option");
+         })) {
+      if (is(o, "engine_defined_option")) {
+        fail("unsupported", "an engine-defined partition option: " + std::string(text(o)));
+      }
+      const auto c = kids(o);
+      const std::string_view first = name(c[0]);
+      if (first == "TABLESPACE" || is(c[1], "ENGINE_SYM") || first == "ENGINE_SYM") continue;
+      if (first == "DATA_SYM" || first == "INDEX_SYM") {
+        fail("unsupported", "a partition's DATA or INDEX DIRECTORY");
+      }
+      const uint32_t v = c.back();
+      if (first == "COMMENT_SYM") {
+        (*out)["comment"] = leaf(quote_string(string_value(text(v))));
+        continue;
+      }
+      const unsigned long long number = count(v);
+      std::string key = lower(text(c[0]));
+      if (number == 0 && key != "nodegroup") {
+        out->erase(key);
+      } else {
+        (*out)[key] = leaf(std::to_string(number));
+      }
+    }
+  }
+
+  static Ir options_ir(std::map<std::string, Ir> options) {
+    std::vector<Ir> v;
+    for (auto &[k, x] : options) v.push_back(make(k, {std::move(x)}));
+    return make("options", std::move(v));
+  }
+
+  Ir part_definition(uint32_t n, bool *listed_subparts) {
+    std::string pname;
+    Ir values = leaf("");
+    std::map<std::string, Ir> options;
+    std::vector<Ir> subs;
+    for (const uint32_t k : kids(n)) {
+      const std::string_view nm = name(k);
+      if (nm == "part_name") pname = lower(ident(k));
+      if (nm == "opt_part_values") values = part_values(k);
+      if (nm == "opt_part_options") part_options(k, &options);
+      if (nm == "opt_sub_partition" && !empty(k)) {
+        *listed_subparts = true;
+        for (const uint32_t s : list(kids(k)[1], "sub_part_definition")) {
+          const auto sc = kids(s);  // SUBPARTITION sub_name opt_subpart_options
+          std::map<std::string, Ir> so;
+          part_options(sc[2], &so);
+          subs.push_back(make("subpartition", {leaf(backtick_quote(lower(ident(sc[1])))), options_ir(std::move(so))}));
+        }
+      }
+    }
+    // With its subpartitions listed, the server writes a partition's options
+    // on none of them.
+    if (!subs.empty() && !options.empty()) {
+      fail("unsupported", "options of a partition whose subpartitions are listed");
+    }
+    std::vector<Ir> out{leaf(backtick_quote(pname)), values, options_ir(std::move(options))};
+    if (!subs.empty()) out.push_back(make("subpartitions", std::move(subs)));
+    return make("partition", std::move(out));
+  }
+
   Context &m_context;
   const Canonical_catalog &m_catalog;
   std::string_view m_sql;
@@ -1597,12 +2085,18 @@ class Canon {
   int m_nesting = 0;
   std::vector<Scope> m_scopes;
   std::vector<std::vector<Cte>> m_ctes;
+  // partitioning(): the table, the name of a table the catalog lacks, the
+  // COLUMNS list of its partitioning.
+  const Canonical_table *m_part_table = nullptr;
+  std::string m_part_missing;
+  std::vector<std::string> m_part_columns;
 };
 
 // ---------------------------------------------------------------- parsing
 
 constexpr std::string_view k_view_prefix = "CREATE VIEW mdbls_canonical AS ";
 constexpr std::string_view k_expr_prefix = "SELECT ";
+constexpr std::string_view k_table_prefix = "CREATE TABLE mdbls_canonical (mdbls_canonical INT) ";
 
 struct Parsed {
   std::string sql;
@@ -1761,6 +2255,34 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
       std::string key = "q" + std::to_string(k_canonical_format) + ":";
       print(q.key, &key);
       out.key = std::move(key);
+    } else if (item.kind == Canonical_kind::partitioning) {
+      // The clause as the outline has it, PARTITION BY ..., after a table;
+      // the lexer reads a /*!50100 ... */ around it as the server does.
+      Parsed p = parse(k_table_prefix, item.text, context);
+      const uint32_t root = p.tree.roots()[0];
+      const uint32_t part = p.tree.find(root, grammar::symbol("partitioning"));
+      // Nothing but the end of the input after it (a */ is no token).
+      bool last = part != npos;
+      if (last) {
+        const auto &node = p.tree.node(part);
+        static const int end_of_input = grammar::symbol("END_OF_INPUT");
+        for (size_t i = node.first_token + node.token_count; i < p.tree.tokens().size(); ++i) {
+          if (p.tree.tokens()[i].symbol != end_of_input) last = false;
+        }
+      }
+      if (!last) fail("syntax-error", "not a PARTITION BY clause");
+      // Only blanks and comments between the table and the clause.
+      const uint32_t create_body = p.tree.find(root, grammar::symbol("create_body"));
+      if (create_body == npos || p.tree.find(create_body, grammar::symbol("create_table_options")) != npos) {
+        fail("syntax-error", "not a PARTITION BY clause");
+      }
+      const uint32_t partition = p.tree.child(part, grammar::symbol("partition"));
+      const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
+      Canon c(context, p.sql, p.tree, 0);
+      Ir x = c.partitioning(partition, table, table == nullptr ? item.table : std::string());
+      std::string key = "p" + std::to_string(k_canonical_format) + ":";
+      print(x, &key);
+      out.key = std::move(key);
     } else {
       Parsed p = parse(k_expr_prefix, item.text, context);
       const uint32_t root = p.tree.roots()[0];
@@ -1881,8 +2403,10 @@ bool parse_canonical_request(std::string_view json, Canonical_request *out, std:
       it.kind = Canonical_kind::query;
     } else if (kind == "expression") {
       it.kind = Canonical_kind::expression;
+    } else if (kind == "partitioning") {
+      it.kind = Canonical_kind::partitioning;
     } else {
-      *error = "an item's kind is query or expression";
+      *error = std::string("an item's kind is one of: ") + k_canonical_kinds;
       return false;
     }
     if (v.HasMember("columns") && v["columns"].IsArray()) {
