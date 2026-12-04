@@ -181,11 +181,12 @@ TEST_P(Rewrite_fixture, written_and_stored_agree) {
   const Canonical_catalog base = setup_catalog(d["database"].GetString(), d["setup"].GetString());
   ASSERT_EQ(base.tables.size(), 3u);
   std::map<std::string, Case_keys> keys;
-  size_t compared = 0, with_key = 0;
+  size_t compared = 0, with_key = 0, no_key_cases = 0;
   for (const auto &c : d["cases"].GetArray()) {
     const std::string id = c["id"].GetString();
     if (c["server"].IsNull()) continue;
     Case_keys &k = keys[id];
+    if (k_no_key.count(id) > 0) ++no_key_cases;
     for (const bool stored : {false, true}) {
       const std::string sql = c[stored ? "server" : "written"].GetString();
       auto &out = stored ? k.server : k.written;
@@ -215,7 +216,8 @@ TEST_P(Rewrite_fixture, written_and_stored_agree) {
   }
   EXPECT_GT(compared, 140u);
   // Every other pair has a key today: a rule that stops giving one shows here.
-  EXPECT_EQ(with_key + k_no_key.size(), compared);
+  // (Each case of k_no_key a fixture has is one pair, its PARTITION BY clause.)
+  EXPECT_EQ(with_key + no_key_cases, compared);
   for (const auto &c : d["cases"].GetArray()) {
     for (const auto &other : c["differs"].GetArray()) {
       const auto &a = keys[c["id"].GetString()].written;
@@ -589,6 +591,8 @@ TEST(Canonical, partitioning_values_and_options) {
                    "PARTITION p2 VALUES LESS THAN (MONTH('2020-12-01') + DAY('2020-01-31')))",
                    "PARTITION BY RANGE (to_days(`dt`)) (PARTITION p0 VALUES LESS THAN (730544), "
                    "PARTITION p1 VALUES LESS THAN (63745056000), PARTITION p2 VALUES LESS THAN (43))");
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5), PARTITION p1 VALUES LESS THAN (MAXVALUE))",
+                   "PARTITION BY RANGE (`id`) (PARTITION `p0` VALUES LESS THAN (5), PARTITION `p1` VALUES LESS THAN MAXVALUE)");
   EXPECT_SAME_PART("PARTITION BY LIST (a) (PARTITION p0 VALUES IN (3, NULL, 1), PARTITION p1 VALUES IN ((2), (4)))",
                    "PARTITION BY LIST (`a`) (PARTITION `p0` VALUES IN (NULL,3,1), PARTITION `p1` VALUES IN (2,4))");
   EXPECT_SAME_PART("PARTITION BY LIST (a) (p0 VALUES IN (1), PARTITION pd DEFAULT)",
@@ -645,6 +649,7 @@ TEST(Canonical, partitioning_reasons) {
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_SECONDS(DATE'2020-01-01 10:00:00')))"),
             "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY LIST (a) (PARTITION p0 VALUES IN (MAXVALUE))"), "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (99999999999999999999))"),
             "unsupported");
   EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) DATA DIRECTORY = '/x')"),

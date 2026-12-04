@@ -1943,6 +1943,8 @@ class Canon {
       if (columns) return make("less than", column_row(mc[0], "VALUES LESS THAN"));
       const auto items = list(mc[0], "part_value_expr_item");
       if (items.size() != 1) fail("unsupported", "VALUES LESS THAN with more than one value");
+      // (MAXVALUE) is written back as MAXVALUE.
+      if (is(kids(items[0])[0], "MAXVALUE_SYM")) return make("less than", {leaf("MAXVALUE")});
       Ir x = part_value(items[0]);
       if (is_null(x)) fail("unsupported", "VALUES LESS THAN (NULL)");
       return make("less than", {std::move(x)});
@@ -2042,7 +2044,7 @@ class Canon {
       }
     }
     // With its subpartitions listed, the server writes a partition's options
-    // on none of them.
+    // on each subpartition that does not set the option itself: not folded.
     if (!subs.empty() && !options.empty()) {
       fail("unsupported", "options of a partition whose subpartitions are listed");
     }

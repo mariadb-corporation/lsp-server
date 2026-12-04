@@ -157,7 +157,8 @@ The server writes the clause back from what it understood (`generate_partition_s
   name.
 - `VALUES LESS THAN` and `VALUES IN` of `RANGE` and `LIST` by the integer the server computes
   and writes back: integers, `+`, `-`, `*`, `DIV`, and `TO_DAYS`, `TO_SECONDS`, `YEAR`,
-  `MONTH`, `DAY` of a date literal (`TO_DAYS('2020-01-01')` is `737790`). In `VALUES IN`,
+  `MONTH`, `DAY` of a date literal (`TO_DAYS('2020-01-01')` is `737790`). `VALUES LESS THAN
+  (MAXVALUE)` is `VALUES LESS THAN MAXVALUE`. In `VALUES IN`,
   `NULL` comes first, as the server writes it; the other values keep their order.
 - `COLUMNS` values by value: a string as its value, a number for an integer column as the
   number; `(('a'), ('b'))` and `('a', 'b')` for one column.
