@@ -47,6 +47,7 @@ for the reader; the key uses the class.
 import glob
 import os
 import re
+import subprocess
 import sys
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "libs",
@@ -251,12 +252,8 @@ def main():
     if len(sys.argv) != 2:
         sys.exit("usage: gen_canonical_functions.py MARIADB_SERVER_CHECKOUT")
     src = sys.argv[1]
-    commit = ""
-    head = os.path.join(src, ".git", "HEAD")
-    if os.path.exists(head):
-        commit = read(head).strip()
-        if commit.startswith("ref:"):
-            commit = read(os.path.join(src, ".git", commit[5:].strip())).strip()
+    commit = subprocess.run(["git", "-C", src, "rev-parse", "--short=8", "HEAD"],
+                            capture_output=True, text=True, check=False).stdout.strip()
 
     builders = Builders()
     cc_files = (glob.glob(os.path.join(src, "sql", "*.cc")) +

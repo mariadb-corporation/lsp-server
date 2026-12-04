@@ -23,7 +23,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstring>
 #include <map>
 #include <optional>
 #include <set>
@@ -31,6 +30,8 @@
 #include <utility>
 #include <vector>
 
+#include "mdbls/keywords.h"
+#include "mdbls/sql_mode.h"
 #include "mdbls/syntax_tree.h"
 #include "mdbparse.h"
 #include "text_util.h"
@@ -95,16 +96,6 @@ void print(const Ir &x, std::string *out) {
   out->push_back(')');
 }
 
-std::string quote_name(std::string_view s) {
-  std::string out = "`";
-  for (const char c : s) {
-    out.push_back(c);
-    if (c == '`') out.push_back('`');
-  }
-  out.push_back('`');
-  return out;
-}
-
 std::string quote_string(std::string_view s) {
   std::string out = "'";
   for (const char c : s) {
@@ -117,69 +108,18 @@ std::string quote_string(std::string_view s) {
 
 // ---------------------------------------------------------------- literals
 
-// The value of a string token as the lexer reads it: quotes removed, doubled
-// quotes and backslash escapes resolved.
-std::string string_value(std::string_view tok, bool no_backslash_escapes) {
-  if (tok.size() < 2) return std::string(tok);
-  const char q = tok.front();
-  std::string out;
-  for (size_t i = 1; i + 1 < tok.size(); ++i) {
-    const char c = tok[i];
-    if (c == q && i + 2 < tok.size() && tok[i + 1] == q) {
-      out.push_back(q);
-      ++i;
-    } else if (c == '\\' && !no_backslash_escapes && i + 2 < tok.size()) {
-      const char e = tok[++i];
-      switch (e) {
-        case '0': out.push_back('\0'); break;
-        case 'b': out.push_back('\b'); break;
-        case 'n': out.push_back('\n'); break;
-        case 'r': out.push_back('\r'); break;
-        case 't': out.push_back('\t'); break;
-        case 'Z': out.push_back('\032'); break;
-        case '%':
-        case '_':
-          out.push_back('\\');
-          out.push_back(e);
-          break;
-        default: out.push_back(e); break;
-      }
-    } else {
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-
 // 0x41, X'41', 0b101 and b'101' as the bytes they spell: 0x41, 0x05.
 std::string hex_value(std::string_view tok) {
-  std::string digits;
-  bool bits = false;
-  if (tok.size() > 2 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X')) {
-    digits = std::string(tok.substr(2));
-  } else if (tok.size() > 2 && tok[0] == '0' && (tok[1] == 'b' || tok[1] == 'B')) {
-    digits = std::string(tok.substr(2));
-    bits = true;
-  } else if (tok.size() >= 3 && tok[1] == '\'') {
-    bits = tok[0] == 'b' || tok[0] == 'B';
-    digits = std::string(tok.substr(2, tok.size() - 3));
-  } else {
-    return lower(tok);
+  const auto bytes = hex_literal_bytes(tok);
+  if (!bytes) return lower(tok);
+  static const char k[] = "0123456789abcdef";
+  std::string hex = "0x";
+  for (const char b : *bytes) {
+    const auto v = static_cast<unsigned char>(b);
+    hex.push_back(k[v >> 4]);
+    hex.push_back(k[v & 15]);
   }
-  std::string hex;
-  if (bits) {
-    while (digits.size() % 8 != 0) digits.insert(digits.begin(), '0');
-    static const char k[] = "0123456789abcdef";
-    for (size_t i = 0; i < digits.size(); i += 4) {
-      int v = 0;
-      for (size_t j = 0; j < 4; ++j) v = v * 2 + (digits[i + j] == '1' ? 1 : 0);
-      hex.push_back(k[v]);
-    }
-  } else {
-    hex = lower(digits);
-    if (hex.size() % 2 != 0) hex.insert(hex.begin(), '0');
-  }
-  return "0x" + hex;
+  return hex;
 }
 
 std::string integer_value(std::string_view tok) {
@@ -194,30 +134,23 @@ struct Native {
   const char *name;
   int arity;  // -1: any count; -2: only the name is known
   const char *cls;
-  const char *func_name;
   const char *perm;
 };
 
-#define CF(n, a, c, f, p) {n, a, c, f, p},
-#define NF(n) {n, -2, "", "", ""},
+// The table's func_name() column is for its reader only.
+#define CF(n, a, c, f, p) {n, a, c, p},
+#define NF(n) {n, -2, "", ""},
 const Native k_natives[] = {
 #include "canonical_functions.inc"
 };
 #undef CF
 #undef NF
 
-bool is_native(std::string_view upper_name) {
-  for (const auto &n : k_natives) {
-    if (upper_name == n.name) return true;
-  }
-  return false;
-}
-
 // The item a call of the native function `name` (upper case) builds, with
-// its arguments in the item's order.
-Ir native_call(std::string_view name, std::vector<Ir> args) {
+// its arguments in the item's order; nullopt, and `args` untouched, when
+// `name` is no native function.
+std::optional<Ir> native(std::string_view name, std::vector<Ir> &args) {
   const Native *any = nullptr;
-  const Native *by_name = nullptr;
   bool known = false;
   for (const auto &n : k_natives) {
     if (name != n.name) continue;
@@ -234,10 +167,14 @@ Ir native_call(std::string_view name, std::vector<Ir> args) {
       return make(std::string("f:") + n.cls, std::move(placed));
     }
     if (n.arity == -1) any = &n;
-    if (n.arity == -2) by_name = &n;
   }
   if (any != nullptr) return make(std::string("f:") + any->cls, std::move(args));
-  if (by_name != nullptr || known) return make("n:" + std::string(name), std::move(args));
+  if (known) return make("n:" + std::string(name), std::move(args));
+  return std::nullopt;
+}
+
+Ir native_call(std::string_view name, std::vector<Ir> args) {
+  if (auto x = native(name, args)) return std::move(*x);
   fail("unknown-function", std::string(name));
 }
 
@@ -259,11 +196,10 @@ const std::map<std::string, std::string> &negations() {
 
 // Operators whose value is a truth value: NOT NOT of one is the operand.
 bool is_boolean(const Ir &x) {
-  static const std::set<std::string> b = {
-      "=", "<>", "<", ">=", ">", "<=", "<=>", "isnull", "isnotnull", "istrue", "isnottrue",
-      "isfalse", "isnotfalse", "in", "notin", "between", "notbetween", "like", "notlike",
-      "regexp", "and", "or", "xor", "not", "exists", "in_subquery", "notin_subquery"};
-  return x.call && b.count(x.op) > 0;
+  static const std::set<std::string> others = {"<=>",    "regexp", "and",         "or",
+                                               "xor",    "not",    "exists",      "in_subquery",
+                                               "notin_subquery"};
+  return x.call && (negations().count(x.op) > 0 || others.count(x.op) > 0);
 }
 
 Ir flat(const std::string &op, std::vector<Ir> parts);
@@ -363,14 +299,24 @@ struct Query_out {
   bool names_known = false;
 };
 
+// What one key's walkers share, the walkers of the views it reads included.
+struct Context {
+  Context(const Canonical_catalog &c, const Canonical_options &o, Parser_cache &p)
+      : catalog(c), options(o), cache(p),
+        backslash_escapes((sql_mode_bits(o.sql_mode) & k_no_backslash_escapes) == 0) {}
+  const Canonical_catalog &catalog;
+  const Canonical_options &options;
+  Parser_cache &cache;
+  bool backslash_escapes;
+  // A view's output names by its lower-cased name and the depth they were
+  // read at, so a view read several times is parsed once.
+  std::map<std::pair<std::string, int>, std::optional<std::vector<std::string>>> view_names;
+};
+
 class Canon {
  public:
-  Canon(const Canonical_catalog &catalog, std::string_view sql, const Syntax_tree &tree,
-        const Canonical_options &options, Parser_cache &cache, int depth)
-      : m_catalog(catalog), m_sql(sql), m_tree(tree), m_options(options), m_cache(cache),
-        m_depth(depth) {
-    m_no_backslash = icontains(options.sql_mode, "NO_BACKSLASH_ESCAPES");
-  }
+  Canon(Context &context, std::string_view sql, const Syntax_tree &tree, int depth)
+      : m_context(context), m_catalog(context.catalog), m_sql(sql), m_tree(tree), m_depth(depth) {}
 
   // view_select: the view's query and its check option.
   Query_out view(uint32_t view_select, const std::optional<std::vector<std::string>> &columns) {
@@ -401,7 +347,7 @@ class Canon {
       for (auto &part : key->args) {
         if (!is_op(part, "items")) continue;
         for (size_t i = 0; i < part.args.size() && i < names.size(); ++i) {
-          if (is_op(part.args[i], "as")) part.args[i].args[1] = leaf(quote_name(names[i]));
+          if (is_op(part.args[i], "as")) part.args[i].args[1] = leaf(backtick_quote(names[i]));
         }
       }
       return;
@@ -437,14 +383,6 @@ class Canon {
     return make("list", std::move(items));
   }
 
-  // The output names of a query, for a view another query reads.
-  std::vector<std::string> names_of(uint32_t view_select) {
-    const auto c = kids(view_select);
-    Query_out q = query_expression(c.at(0), true, nullptr);
-    if (!q.names_known) fail("unsupported", "a view whose column names are not known");
-    return q.names;
-  }
-
  private:
   // ------------------------------------------------------------ tree access
 
@@ -452,6 +390,9 @@ class Canon {
   bool is(uint32_t n, std::string_view s) const { return name(n) == s; }
   std::string_view text(uint32_t n) const { return m_tree.text(m_sql, n); }
   bool empty(uint32_t n) const { return m_tree.node(n).token_count == 0; }
+  std::string string_value(std::string_view tok) const {
+    return string_literal_value(tok, m_context.backslash_escapes);
+  }
 
   // The children of `n` without mid-rule actions and remember_* markers.
   std::vector<uint32_t> kids(uint32_t n) const {
@@ -476,19 +417,24 @@ class Canon {
 
   // The `item` nodes of a left-recursive list `n` (a, list ',' a, ...).
   std::vector<uint32_t> list(uint32_t n, std::string_view item) const {
+    return m_tree.find_all(n, grammar::symbol(item));
+  }
+
+  // The nodes of `n`'s subtree that `match`, in document order, not
+  // descending into a match.
+  template <typename Match>
+  std::vector<uint32_t> collect(uint32_t n, Match match) const {
     std::vector<uint32_t> out;
     std::vector<uint32_t> todo{n};
     while (!todo.empty()) {
       const uint32_t x = todo.back();
       todo.pop_back();
-      if (is(x, item)) {
+      if (match(x)) {
         out.push_back(x);
         continue;
       }
-      const auto c = kids(x);
-      for (auto it = c.rbegin(); it != c.rend(); ++it) {
-        if (!m_tree.is_token(*it)) todo.push_back(*it);
-      }
+      const auto c = m_tree.children(x);
+      for (auto it = c.rbegin(); it != c.rend(); ++it) todo.push_back(*it);
     }
     return out;
   }
@@ -496,16 +442,8 @@ class Canon {
   // The names of a column name list: (a, b).
   std::vector<std::string> name_list(uint32_t n) const {
     std::vector<std::string> out;
-    std::vector<uint32_t> todo{n};
-    while (!todo.empty()) {
-      const uint32_t x = todo.back();
-      todo.pop_back();
-      if (is(x, "ident_sys_alloc") || is(x, "ident")) {
-        out.push_back(ident(x));
-        continue;
-      }
-      const auto c = kids(x);
-      for (auto it = c.rbegin(); it != c.rend(); ++it) todo.push_back(*it);
+    for (const uint32_t x : collect(n, [&](uint32_t x) { return is(x, "ident_sys_alloc") || is(x, "ident"); })) {
+      out.push_back(ident(x));
     }
     return out;
   }
@@ -513,9 +451,7 @@ class Canon {
   // The unquoted name an identifier node spells.
   std::string ident(uint32_t n) const {
     const std::string_view t = text(n);
-    if (t.size() >= 2 && t.front() == '\'' && t.back() == '\'') {
-      return string_value(t, m_no_backslash);
-    }
+    if (t.size() >= 2 && t.front() == '\'' && t.back() == '\'') return string_value(t);
     return unquote_identifier(t);
   }
 
@@ -529,7 +465,7 @@ class Canon {
 
   Ir names_ir(const std::vector<std::string> &names) const {
     std::vector<Ir> v;
-    for (const auto &s : names) v.push_back(leaf(quote_name(s)));
+    for (const auto &s : names) v.push_back(leaf(backtick_quote(s)));
     return make("names", std::move(v));
   }
 
@@ -538,15 +474,14 @@ class Canon {
   Ir token(uint32_t n) const {
     const std::string_view s = name(n);
     const std::string_view t = text(n);
-    if (ident_context(n)) return leaf(quote_name(lower(unquote_identifier(t))));
-    if (s == "TEXT_STRING") return leaf(quote_string(string_value(t, m_no_backslash)));
-    if (s == "NCHAR_STRING") return leaf("n" + quote_string(string_value(t.substr(1), m_no_backslash)));
+    if (ident_context(n)) return leaf(backtick_quote(lower(unquote_identifier(t))));
+    if (s == "TEXT_STRING") return leaf(quote_string(string_value(t)));
+    if (s == "NCHAR_STRING") return leaf("n" + quote_string(string_value(t.substr(1))));
     if (s == "NUM" || s == "LONG_NUM" || s == "ULONGLONG_NUM") return leaf(integer_value(t));
     if (s == "DECIMAL_NUM") return leaf(t.starts_with(".") ? "0" + std::string(t) : std::string(t));
     if (s == "FLOAT_NUM") return leaf(lower(t));
     if (s == "HEX_NUM" || s == "HEX_STRING" || s == "BIN_NUM") return leaf(hex_value(t));
     if (s == "UNDERSCORE_CHARSET") return leaf(lower(t));
-    if (s == "IDENT" || s == "IDENT_QUOTED") return leaf(quote_name(lower(unquote_identifier(t))));
     return leaf(std::string(s));
   }
 
@@ -592,7 +527,7 @@ class Canon {
     if (nm == "string_factor_expr") {
       const auto c = kids(n);
       if (c.size() == 1) return ex(c[0]);
-      return make("collate", {ex(c[0]), leaf(quote_name(lower(ident(c[2]))))});
+      return make("collate", {ex(c[0]), leaf(backtick_quote(lower(ident(c[2]))))});
     }
     if (nm == "primary_expr") return primary_expr(n);
     if (nm == "primary_base_expr") return primary_base_expr(n);
@@ -609,7 +544,7 @@ class Canon {
     if (nm == "function_call_generic") return generic_call(n);
     if (nm == "sum_expr") return sum_expr(n);
     if (nm == "window_func_expr") return window_func(n);
-    if (nm == "subquery") return make("subquery", {subquery(n, false, nullptr).key});
+    if (nm == "subquery") return make("subquery", {subquery(n, false).key});
     if (nm == "optional_braces" || nm == "opt_time_precision" ||
         nm == "opt_default_time_precision") {
       const auto c = kids(n);
@@ -682,9 +617,7 @@ class Canon {
     if (op == "IN_SYM") {
       Ir left = ex(c[0]);
       if (is(c[2 + o], "subquery")) {
-        Ir q = make(neg ? "notin_subquery" : "in_subquery",
-                    {left, subquery(c[2 + o], false, nullptr).key});
-        return q;
+        return make(neg ? "notin_subquery" : "in_subquery", {left, subquery(c[2 + o], false).key});
       }
       // IN (x) of one value is x = value (handle_sql2003_note184_exception).
       std::vector<Ir> values{ex(c[3 + o])};
@@ -759,7 +692,7 @@ class Canon {
   Ir primary_expr(uint32_t n) {
     const auto c = kids(n);
     if (c.size() == 1) return ex(c[0]);
-    Ir path = leaf(quote_string(string_value(text(c[2]), m_no_backslash)));
+    Ir path = leaf(quote_string(string_value(text(c[2]))));
     Ir extract = native_call("JSON_EXTRACT", {ex(c[0]), path});
     if (is(c[1], "JSON_SEPARATOR_SYM")) return extract;
     return native_call("JSON_UNQUOTE", {extract});
@@ -788,22 +721,20 @@ class Canon {
       for (const uint32_t e : list(c[4], "expr")) row.push_back(ex(e));
       return make("row", std::move(row));
     }
-    if (first == "EXISTS") return make("exists", {subselect(c[2], true)});
+    if (first == "EXISTS") return make("exists", {exists_subselect(c[2])});
     if (first == "CAST_SYM") return make("cast", {ex(c[2]), ex(c[4])});
     if (s == "CONVERT_SYM '(' expr ',' cast_type ')'") return make("cast", {ex(c[2]), ex(c[4])});
     if (s == "CONVERT_SYM '(' expr USING charset_name ')'") {
-      return make("convert", {ex(c[2]), leaf(quote_name(lower(ident(c[4]))))});
+      return make("convert", {ex(c[2]), leaf(backtick_quote(lower(ident(c[4]))))});
     }
     if (first == "CASE_SYM") return *generic(n);
-    if (s == "NEXT_SYM VALUE_SYM FOR_SYM table_ident") return make("nextval", {sequence(c[3])});
-    if (s == "NEXTVAL_SYM '(' table_ident ')'") return make("nextval", {sequence(c[2])});
-    if (s == "PREVIOUS_SYM VALUE_SYM FOR_SYM table_ident") return make("lastval", {sequence(c[3])});
-    if (s == "LASTVAL_SYM '(' table_ident ')'") return make("lastval", {sequence(c[2])});
+    if (s == "NEXT_SYM VALUE_SYM FOR_SYM table_ident") return make("nextval", {ex(c[3])});
+    if (s == "NEXTVAL_SYM '(' table_ident ')'") return make("nextval", {ex(c[2])});
+    if (s == "PREVIOUS_SYM VALUE_SYM FOR_SYM table_ident") return make("lastval", {ex(c[3])});
+    if (s == "LASTVAL_SYM '(' table_ident ')'") return make("lastval", {ex(c[2])});
     if (first == "TO_DATE") return *generic(n);
     fail("unsupported", std::string(text(n)));
   }
-
-  Ir sequence(uint32_t table_ident) { return table_name_ir(table_ident).first; }
 
   // ------------------------------------------------------------ literals
 
@@ -828,7 +759,7 @@ class Canon {
       return leaf((national ? "n" : introducer) + quote_string(value));
     }
     if (nm == "temporal_literal") {
-      return leaf(std::string(name(c[0])) + quote_string(string_value(text(c[1]), m_no_backslash)));
+      return leaf(std::string(name(c[0])) + quote_string(string_value(text(c[1]))));
     }
     if (nm == "signed_literal") {
       Ir v = ex(c[1]);
@@ -848,9 +779,9 @@ class Canon {
         *introducer = lower(t);
       } else if (s == "NCHAR_STRING") {
         *national = true;
-        value += string_value(t.substr(1), m_no_backslash);
+        value += string_value(t.substr(1));
       } else {
-        value += string_value(t, m_no_backslash);
+        value += string_value(t);
       }
     }
     return value;
@@ -960,7 +891,7 @@ class Canon {
         add_udf_args(k[0]);
       }
       const std::string fname = ident(c[0]);
-      if (is_native(upper(fname))) return native_call(upper(fname), std::move(args));
+      if (auto x = native(upper(fname), args)) return std::move(*x);
       return stored_call("", fname, std::move(args));
     }
     if (s == "ident_cli '.' ident_cli '(' opt_expr_list_or_join_operator ')'") {
@@ -974,13 +905,13 @@ class Canon {
 
   Ir stored_call(const std::string &schema, const std::string &fname, std::vector<Ir> args) {
     if (!schema.empty() && !iequals(schema, m_catalog.database)) {
-      if (iequals(schema, "mariadb_schema") && is_native(upper(fname))) {
-        return native_call(upper(fname), std::move(args));
+      if (iequals(schema, "mariadb_schema")) {
+        if (auto x = native(upper(fname), args)) return std::move(*x);
       }
-      return make("u:" + quote_name(lower(schema)) + "." + quote_name(lower(fname)), std::move(args));
+      return make("u:" + backtick_quote(lower(schema)) + "." + backtick_quote(lower(fname)), std::move(args));
     }
     for (const auto &f : m_catalog.functions) {
-      if (iequals(f, fname)) return make("u:" + quote_name(lower(fname)), std::move(args));
+      if (iequals(f, fname)) return make("u:" + backtick_quote(lower(fname)), std::move(args));
     }
     fail("unknown-function", fname);
   }
@@ -1081,7 +1012,7 @@ class Canon {
       if (!m_tree.is_token(k)) parts.push_back(ident(k));
     }
     std::string col = parts.back();
-    std::string qual = parts.size() >= 2 ? parts[parts.size() - 2] : "";
+    const std::string qual = parts.size() >= 2 ? lower(parts[parts.size() - 2]) : "";
     if (parts.size() == 3 && !iequals(parts[0], m_catalog.database)) {
       fail("unsupported", "a column of another schema: " + std::string(text(n)));
     }
@@ -1089,7 +1020,7 @@ class Canon {
   }
 
   Ir column_leaf(const std::string &visible, const std::string &col) const {
-    Ir x = leaf(visible.empty() ? quote_name(lower(col)) : quote_name(visible) + "." + quote_name(lower(col)));
+    Ir x = leaf(visible.empty() ? backtick_quote(lower(col)) : backtick_quote(visible) + "." + backtick_quote(lower(col)));
     x.column = true;
     return x;
   }
@@ -1099,6 +1030,7 @@ class Canon {
                        [&](const std::string &c) { return iequals(c, col); });
   }
 
+  // `qual`: the lower-cased table qualifier, "" for none.
   Ir resolve(const std::string &qual, const std::string &col, const std::string &written) {
     for (auto s = m_scopes.rbegin(); s != m_scopes.rend(); ++s) {
       if (s->barrier) fail("unsupported", "a column in the ORDER BY of a set operation");
@@ -1109,7 +1041,7 @@ class Canon {
       }
       if (!qual.empty()) {
         for (const auto &t : s->tables) {
-          if (t.visible != lower(qual)) continue;
+          if (t.visible != qual) continue;
           if (t.known && !has_column(t, col)) fail("unresolved-column", written);
           return column_leaf(t.visible, col);
         }
@@ -1155,28 +1087,18 @@ class Canon {
       // with_element_head with_column_list AS '(' query_expression ')' opt_cycle
       const auto k = kids(e);
       if (!empty(k.back())) fail("unsupported", "CYCLE");
-      Cte cte;
-      cte.name = lower(ident(k[0]));
       const std::vector<std::string> listed = name_list(k[1]);
-      cte.columns = listed;
-      cte.known = !listed.empty();
-      Query_out q;
-      if (recursive) {
-        m_ctes.back().push_back(cte);
-        q = query_expression(k[4], listed.empty(), &m_ctes.back().back());
-      } else {
-        q = query_expression(k[4], listed.empty(), nullptr);
-      }
+      Cte cte{lower(ident(k[0])), listed, !listed.empty()};
+      // A recursive CTE is in scope in its own query.
+      if (recursive) m_ctes.back().push_back(cte);
+      Query_out q = query_expression(k[4], listed.empty(), recursive ? &m_ctes.back().back() : nullptr);
       if (listed.empty()) {
         cte.columns = q.names;
         cte.known = q.names_known;
       }
-      if (recursive) {
-        m_ctes.back().back() = cte;
-      } else {
-        m_ctes.back().push_back(cte);
-      }
-      parts.push_back(make("cte", {leaf(quote_name(cte.name)), names_ir(listed), q.key}));
+      if (recursive) m_ctes.back().pop_back();
+      m_ctes.back().push_back(cte);
+      parts.push_back(make("cte", {leaf(backtick_quote(cte.name)), names_ir(listed), q.key}));
     }
     Query_out q = no_with(body, names_matter, pending);
     m_ctes.pop_back();
@@ -1204,7 +1126,7 @@ class Canon {
   // query_expression_body: a query, or a set operation of queries.
   Query_out body(uint32_t n, uint32_t tail, bool names_matter, Cte *pending) {
     const auto c = kids(n);
-    if (c.size() == 1) return simple(c[0], tail, names_matter, pending);
+    if (c.size() == 1) return simple(c[0], tail, names_matter);
     // body unit_type_decl query_primary
     Query_out left = is(c[0], "query_expression_body_ext_parens")
                          ? no_with(c[0], names_matter, pending)
@@ -1217,8 +1139,7 @@ class Canon {
     std::string op = lower(std::string(name(u[0])));
     if (!empty(u[1]) && is(kids(u[1])[0], "ALL")) op += " all";
     const uint32_t p = kids(c[2])[0];
-    Query_out right = is(p, "query_simple") ? simple(p, npos, false, nullptr)
-                                            : no_with(p, false, nullptr);
+    Query_out right = is(p, "query_simple") ? simple(p, npos, false) : no_with(p, false, nullptr);
     Query_out q;
     q.key = make(op, {left.key, right.key});
     q.names = left.names;
@@ -1282,7 +1203,7 @@ class Canon {
   }
 
   // query_simple: simple_table: query_specification | table_value_constructor
-  Query_out simple(uint32_t n, uint32_t tail, bool names_matter, Cte *pending) {
+  Query_out simple(uint32_t n, uint32_t tail, bool names_matter) {
     const uint32_t t = kids(kids(n)[0])[0];
     if (is(t, "table_value_constructor")) {
       Query_out q;
@@ -1293,7 +1214,6 @@ class Canon {
       m_scopes.pop_back();
       return q;
     }
-    (void)pending;
     return specification(t, tail, names_matter);
   }
 
@@ -1329,7 +1249,7 @@ class Canon {
         if (l.size() == 1 && is(l[0], "NULL_SYM")) return "NULL";
         if (l.size() == 1 && is(l[0], "text_literal") && kids(l[0]).size() == 1 &&
             is(kids(l[0])[0], "TEXT_STRING")) {
-          return string_value(text(kids(l[0])[0]), m_no_backslash);
+          return string_value(text(kids(l[0])[0]));
         }
         break;
       }
@@ -1376,37 +1296,17 @@ class Canon {
       const auto l = kids(list_node);
       if (!is(l[0], "DUAL_SYM")) from = table_list(l[0]);
     }
-    // Explicit aliases, for GROUP BY, HAVING and ORDER BY.
-    for (const uint32_t it : list(start[3], "select_item")) {
-      const auto k = kids(it);
-      if (k.size() >= 2 && !empty(k.back())) {
-        m_scopes.back().aliases.insert(lower(ident(kids(k.back()).back())));
-      }
-    }
-    // Items.
+    // Items.  Their explicit aliases are only read by GROUP BY, HAVING and
+    // ORDER BY, which come after them.
     Query_out q;
     q.names_known = true;
     std::vector<Ir> items;
     auto add = [&](Ir key, std::string nm) {
       nm = valid_name(nm, items.size() + 1);
       q.names.push_back(nm);
-      items.push_back(names_matter ? make("as", {std::move(key), leaf(quote_name(nm))}) : std::move(key));
+      items.push_back(names_matter ? make("as", {std::move(key), leaf(backtick_quote(nm))}) : std::move(key));
     };
-    std::vector<uint32_t> entries;
-    {
-      std::vector<uint32_t> todo{start[3]};
-      while (!todo.empty()) {
-        const uint32_t x = todo.back();
-        todo.pop_back();
-        if (is(x, "select_item") || is(x, "'*'")) {
-          entries.push_back(x);
-          continue;
-        }
-        const auto k = kids(x);
-        for (auto it = k.rbegin(); it != k.rend(); ++it) todo.push_back(*it);
-      }
-    }
-    for (const uint32_t e : entries) {
+    for (const uint32_t e : collect(start[3], [&](uint32_t x) { return is(x, "select_item") || is(x, "'*'"); })) {
       if (is(e, "'*'")) {
         star("", &add);
         continue;
@@ -1422,6 +1322,9 @@ class Canon {
         }
         star(lower(ids.back()), &add);
         continue;
+      }
+      if (k.size() >= 2 && !empty(k.back())) {
+        m_scopes.back().aliases.insert(lower(ident(kids(k.back()).back())));
       }
       add(ex(k[0]), item_name(k[0], k.size() > 1 ? k[1] : npos));
     }
@@ -1473,9 +1376,9 @@ class Canon {
     }
     const std::string name = lower(ids.back());
     if (ids.size() == 2 && !iequals(ids[0], m_catalog.database)) {
-      return {leaf(quote_name(lower(ids[0])) + "." + quote_name(name)), ""};
+      return {leaf(backtick_quote(lower(ids[0])) + "." + backtick_quote(name)), ""};
     }
-    return {leaf(quote_name(name)), name};
+    return {leaf(backtick_quote(name)), name};
   }
 
   // join_table_list: derived_table_list: esc_table_ref, ...  (a, b is a JOIN b)
@@ -1523,7 +1426,7 @@ class Canon {
     st.visible = alias.empty() ? (tname.empty() ? lower(ident(kids(c[0]).back())) : tname) : alias;
     if (!tname.empty()) fill_columns(tname, &st);
     m_scopes.back().tables.push_back(st);
-    std::vector<Ir> parts{key, leaf(alias.empty() ? "" : quote_name(alias))};
+    std::vector<Ir> parts{key, leaf(alias.empty() ? "" : backtick_quote(alias))};
     for (size_t i = 1; i < c.size(); ++i) {
       if (i == 3) continue;
       if (auto x = any(c[i])) parts.push_back(std::move(*x));
@@ -1570,7 +1473,7 @@ class Canon {
     // The derived table sees the queries around this one, not its siblings.
     Scope saved = std::move(m_scopes.back());
     m_scopes.pop_back();
-    Query_out q = subquery(c[0], listed.empty(), nullptr);
+    Query_out q = subquery(c[0], listed.empty());
     m_scopes.push_back(std::move(saved));
     const std::string alias = lower(ident(kids(c[2]).back()));
     Scope_table st;
@@ -1578,23 +1481,23 @@ class Canon {
     st.columns = listed.empty() ? q.names : listed;
     st.known = !listed.empty() || q.names_known;
     m_scopes.back().tables.push_back(st);
-    std::vector<Ir> parts{q.key, leaf(quote_name(alias)), names_ir(listed)};
+    std::vector<Ir> parts{q.key, leaf(backtick_quote(alias)), names_ir(listed)};
     if (auto x = any(c[1])) parts.push_back(std::move(*x));
     return make("derived", std::move(parts));
   }
 
   // subquery: query_expression_body_ext_parens | '(' with_clause
   // query_expression_no_with_clause ')'
-  Query_out subquery(uint32_t n, bool names_matter, Cte *pending) {
+  Query_out subquery(uint32_t n, bool names_matter) {
     const auto c = kids(n);
-    if (c.size() == 1) return no_with(c[0], names_matter, pending);
-    return with(c[1], c[2], names_matter, pending);
+    if (c.size() == 1) return no_with(c[0], names_matter, nullptr);
+    return with(c[1], c[2], names_matter, nullptr);
   }
 
   // EXISTS (subselect): the server adds LIMIT 1, which changes nothing.
-  Ir subselect(uint32_t n, bool exists) {
+  Ir exists_subselect(uint32_t n) {
     Query_out q = query_expression(kids(n)[0], false, nullptr);
-    if (exists) drop_limit_one(&q.key);
+    drop_limit_one(&q.key);
     return q.key;
   }
 
@@ -1617,34 +1520,26 @@ class Canon {
   Ir join(uint32_t n) {
     const auto c = kids(n);
     const std::string s = sig(n);
-    Scope &scope = m_scopes.back();
-    const size_t s0 = scope.tables.size();
-    auto kind_of = [&](uint32_t normal_join) {
+    const size_t s0 = m_scopes.back().tables.size();
+    auto kind_of = [&](uint32_t normal_join) -> const char * {
       const auto k = kids(normal_join);
-      if (is(k[0], "inner_join") && is(kids(k[0])[0], "STRAIGHT_JOIN")) return std::string("straight");
-      return std::string("inner");
+      return is(k[0], "inner_join") && is(kids(k[0])[0], "STRAIGHT_JOIN") ? "straight" : "inner";
     };
-    if (s == "table_ref normal_join table_ref") {
+    if (s == "table_ref normal_join table_ref" || s == "table_ref normal_join table_ref ON expr" ||
+        s == "table_ref LEFT opt_outer JOIN_SYM table_ref ON search_condition" ||
+        s == "table_ref RIGHT opt_outer JOIN_SYM table_ref ON expr") {
+      const bool outer = !is(c[1], "normal_join");  // LEFT or RIGHT
       Ir a = table_ref(c[0]);
-      Ir b = table_ref(c[2]);
-      return make("join", {leaf(kind_of(c[1])), a, b});
-    }
-    if (s == "table_ref normal_join table_ref ON expr") {
-      Ir a = table_ref(c[0]);
-      Ir b = table_ref(c[2]);
-      return make("join", {leaf(kind_of(c[1])), a, b, make("on", {ex(c[4])})});
-    }
-    if (s == "table_ref LEFT opt_outer JOIN_SYM table_ref ON search_condition") {
-      Ir a = table_ref(c[0]);
-      Ir b = table_ref(c[4]);
-      return make("join", {leaf("left"), a, b, make("on", {ex(c[6])})});
-    }
-    if (s == "table_ref RIGHT opt_outer JOIN_SYM table_ref ON expr") {
-      // a RIGHT JOIN b is stored as b LEFT JOIN a.
-      Ir a = table_ref(c[0]);
-      Ir b = table_ref(c[4]);
-      m_scopes.back().no_star = true;
-      return make("join", {leaf("left"), b, a, make("on", {ex(c[6])})});
+      Ir b = table_ref(c[outer ? 4 : 2]);
+      if (is(c[1], "RIGHT")) {  // a RIGHT JOIN b is stored as b LEFT JOIN a.
+        std::swap(a, b);
+        m_scopes.back().no_star = true;
+      }
+      std::vector<Ir> parts{leaf(outer ? "left" : kind_of(c[1])), std::move(a), std::move(b)};
+      if (s.ends_with(" ON expr") || s.ends_with(" ON search_condition")) {
+        parts.push_back(make("on", {ex(c.back())}));
+      }
+      return make("join", std::move(parts));
     }
     const bool natural = s.find("NATURAL") != std::string::npos;
     const bool uses = s.find("USING") != std::string::npos;
@@ -1687,13 +1582,11 @@ class Canon {
     fail("unsupported", std::string(text(n)));
   }
 
+  Context &m_context;
   const Canonical_catalog &m_catalog;
   std::string_view m_sql;
   const Syntax_tree &m_tree;
-  const Canonical_options &m_options;
-  Parser_cache &m_cache;
   int m_depth;
-  bool m_no_backslash = false;
   int m_nesting = 0;
   std::vector<Scope> m_scopes;
   std::vector<std::vector<Cte>> m_ctes;
@@ -1707,39 +1600,50 @@ constexpr std::string_view k_expr_prefix = "SELECT ";
 struct Parsed {
   std::string sql;
   Syntax_tree tree;
+  uint32_t at = npos;  // the node the caller asked for
 };
 
 // Parses `prefix` + `text` as one statement; fails unless the parser takes
 // all of it.
-Parsed parse(std::string_view prefix, std::string_view text, Parser_cache &cache,
-             const Canonical_options &options) {
+Parsed parse(std::string_view prefix, std::string_view text, const Context &context) {
   Parsed p;
   p.sql = std::string(prefix) + std::string(text);
-  mdbp_parser *parser = cache.get(options.sql_mode, options.version_id, true);
+  mdbp_parser *parser = context.cache.get(context.options.sql_mode, context.options.version_id, true);
   if (parser == nullptr) fail("unsupported", "the sql_mode or version is not supported");
   mdbp_result r;
   const mdbp_status st = mdbp_parse_sql(parser, p.sql.data(), p.sql.size(), &r);
   if (st != MDBP_OK || !r.accepted || r.tokens == nullptr) fail("syntax-error", "the text does not parse");
+  static const int semicolon = grammar::symbol("';'");
   for (size_t i = 0; i < r.ntokens; ++i) {
-    const char *nm = grammar::name(mdbp_grammar_token_symbol(r.tokens[i].token_number));
-    if (std::strcmp(nm, "';'") == 0) fail("syntax-error", "more than one statement");
+    if (mdbp_grammar_token_symbol(r.tokens[i].token_number) == semicolon) {
+      fail("syntax-error", "more than one statement");
+    }
   }
   p.tree = Syntax_tree::build(parser, r, 0);
   if (p.tree.empty() || p.tree.roots().size() != 1) fail("syntax-error", "the text does not parse");
   return p;
 }
 
+// A query, parsed as a view's: `at` is its view_select.
+Parsed parse_query(std::string_view text, const Context &context) {
+  Parsed p = parse(k_view_prefix, text, context);
+  p.at = p.tree.find(p.tree.roots()[0], grammar::symbol("view_select"));
+  if (p.at == npos) fail("syntax-error", "not a query");
+  return p;
+}
+
 std::optional<std::vector<std::string>> Canon::view_names(const Canonical_view &v) {
   if (m_depth > 8) return std::nullopt;
+  auto [it, added] = m_context.view_names.try_emplace({lower(v.name), m_depth});
+  if (!added) return it->second;
   try {
-    Parsed p = parse(k_view_prefix, v.definition, m_cache, m_options);
-    const uint32_t vs = p.tree.find(p.tree.roots()[0], grammar::symbol("view_select"));
-    if (vs == npos) return std::nullopt;
-    Canon c(m_catalog, p.sql, p.tree, m_options, m_cache, m_depth + 1);
-    return c.names_of(vs);
+    Parsed p = parse_query(v.definition, m_context);
+    Canon c(m_context, p.sql, p.tree, m_depth + 1);
+    Query_out q = c.view(p.at, std::nullopt);
+    if (q.names_known) it->second = std::move(q.names);
   } catch (const Fail &) {
-    return std::nullopt;
   }
+  return it->second;
 }
 
 [[noreturn]] void not_plain(const std::string &literal) {
@@ -1777,8 +1681,8 @@ std::optional<std::string> default_literal_key(const Ir &x, const Canonical_tabl
   const std::string type = lower(col->column_type);
   auto starts = [&](std::string_view p) { return type.starts_with(p); };
   // The numeric value of a number literal, as a decimal without needless zeros.
-  auto decimal = [&](std::string s) -> std::optional<std::string> {
-    if (s.find_first_of("eE") != std::string::npos || is_hex) not_plain(lit);
+  auto decimal = [&](std::string s) {
+    if (s.find_first_of("eE") != std::string::npos) not_plain(lit);
     if (s.find('.') != std::string::npos) {
       while (s.back() == '0') s.pop_back();
       if (s.back() == '.') s.pop_back();
@@ -1789,9 +1693,9 @@ std::optional<std::string> default_literal_key(const Ir &x, const Canonical_tabl
     if (s == "0") negative = false;
     return (negative ? "-" : "") + s;
   };
-  if (starts("tinyint") || starts("smallint") || starts("mediumint") || starts("int") ||
-      starts("bigint") || starts("float") || starts("double") || starts("decimal") ||
-      starts("real")) {
+  const bool integral = starts("tinyint") || starts("smallint") || starts("mediumint") ||
+                        starts("int") || starts("bigint");
+  if (integral || starts("float") || starts("double") || starts("decimal") || starts("real")) {
     std::string number = lit;
     if (is_string) {  // INT DEFAULT '5' is DEFAULT 5
       number = lit.substr(1, lit.size() - 2);
@@ -1802,12 +1706,9 @@ std::optional<std::string> default_literal_key(const Ir &x, const Canonical_tabl
     } else if (!is_number) {
       not_plain(lit);
     }
-    auto d = decimal(number);
-    if (!d) not_plain(lit);
-    const bool integral = starts("tinyint") || starts("smallint") || starts("mediumint") ||
-                          starts("int") || starts("bigint");
-    if (integral && d->find('.') != std::string::npos) not_plain(lit);  // the server rounds it
-    return "default:" + *d;
+    const std::string d = decimal(number);
+    if (integral && d.find('.') != std::string::npos) not_plain(lit);  // the server rounds it
+    return "default:" + d;
   }
   if (starts("bit")) {
     if (negative) not_plain(lit);
@@ -1844,18 +1745,17 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
                                Parser_cache &cache, const Canonical_options &options) {
   Canonical_result out;
   out.id = item.id;
+  Context context(catalog, options, cache);
   try {
     if (item.kind == Canonical_kind::query) {
-      Parsed p = parse(k_view_prefix, item.text, cache, options);
-      const uint32_t vs = p.tree.find(p.tree.roots()[0], grammar::symbol("view_select"));
-      if (vs == npos) fail("syntax-error", "not a query");
-      Canon c(catalog, p.sql, p.tree, options, cache, 0);
-      Query_out q = c.view(vs, item.columns);
+      Parsed p = parse_query(item.text, context);
+      Canon c(context, p.sql, p.tree, 0);
+      Query_out q = c.view(p.at, item.columns);
       std::string key = "q" + std::to_string(k_canonical_format) + ":";
       print(q.key, &key);
       out.key = std::move(key);
     } else {
-      Parsed p = parse(k_expr_prefix, item.text, cache, options);
+      Parsed p = parse(k_expr_prefix, item.text, context);
       const uint32_t root = p.tree.roots()[0];
       const uint32_t spec = p.tree.find(root, grammar::symbol("query_specification"));
       const uint32_t items = p.tree.find(root, grammar::symbol("select_item_list"));
@@ -1864,7 +1764,7 @@ Canonical_result canonical_key(const Canonical_catalog &catalog, const Canonical
         fail("syntax-error", "not an expression");
       }
       const Canonical_table *table = item.table.empty() ? nullptr : find_table(catalog, item.table);
-      Canon c(catalog, p.sql, p.tree, options, cache, 0);
+      Canon c(context, p.sql, p.tree, 0);
       Ir x = c.expression(items, table);
       std::string key = "e" + std::to_string(k_canonical_format) + ":";
       if (!item.column.empty()) {
@@ -1907,9 +1807,9 @@ bool parse_canonical_request(std::string_view json, Canonical_request *out, std:
   }
   if (doc.HasMember("database")) out->catalog.database = str(doc["database"]);
   if (doc.HasMember("charset") && doc["charset"].IsString()) out->catalog.charset = str(doc["charset"]);
-  auto columns_of = [](const rapidjson::Value &v, std::vector<std::string> *names,
-                       std::vector<Canonical_column> *cols) {
-    if (!v.HasMember("columns") || !v["columns"].IsArray()) return;
+  auto columns_of = [](const rapidjson::Value &v) {
+    std::vector<Canonical_column> cols;
+    if (!v.HasMember("columns") || !v["columns"].IsArray()) return cols;
     for (const auto &c : v["columns"].GetArray()) {
       Canonical_column col;
       if (c.IsString()) {
@@ -1920,16 +1820,16 @@ bool parse_canonical_request(std::string_view json, Canonical_request *out, std:
       } else {
         continue;
       }
-      if (names != nullptr) names->push_back(col.name);
-      if (cols != nullptr) cols->push_back(col);
+      cols.push_back(std::move(col));
     }
+    return cols;
   };
   if (doc.HasMember("tables") && doc["tables"].IsArray()) {
     for (const auto &t : doc["tables"].GetArray()) {
       if (!t.IsObject() || !t.HasMember("name")) continue;
       Canonical_table table;
       table.name = str(t["name"]);
-      columns_of(t, nullptr, &table.columns);
+      table.columns = columns_of(t);
       out->catalog.tables.push_back(std::move(table));
     }
   }
@@ -1938,7 +1838,7 @@ bool parse_canonical_request(std::string_view json, Canonical_request *out, std:
       if (!v.IsObject() || !v.HasMember("name")) continue;
       Canonical_view view;
       view.name = str(v["name"]);
-      columns_of(v, &view.columns, nullptr);
+      for (auto &col : columns_of(v)) view.columns.push_back(std::move(col.name));
       if (v.HasMember("definition")) view.definition = str(v["definition"]);
       out->catalog.views.push_back(std::move(view));
     }

@@ -147,6 +147,82 @@ inline std::optional<std::string> percent_decode(std::string_view s) {
   return out;
 }
 
+// The value of a quoted string token ('a\'b', "a""b") as the lexer reads it:
+// quotes removed, doubled quotes and, unless NO_BACKSLASH_ESCAPES, backslash
+// escapes resolved.  \% and \_ stay as they are, for LIKE.
+inline std::string string_literal_value(std::string_view tok, bool backslash_escapes) {
+  if (tok.size() < 2) return std::string(tok);
+  const char q = tok.front();
+  std::string out;
+  for (size_t i = 1; i + 1 < tok.size(); ++i) {
+    const char c = tok[i];
+    if (c == q && i + 2 < tok.size() && tok[i + 1] == q) {
+      out.push_back(q);
+      ++i;
+    } else if (c == '\\' && backslash_escapes && i + 2 < tok.size()) {
+      const char e = tok[++i];
+      switch (e) {  // the server's escape_string_for_mysql() inverse
+        case '0': out.push_back('\0'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'Z': out.push_back('\032'); break;
+        case '%':
+        case '_':
+          out.push_back('\\');
+          out.push_back(e);
+          break;
+        default: out.push_back(e); break;
+      }
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+// The bytes a hex or bit token spells (0x41, X'41', 0b101, b'101'),
+// left-padded to whole bytes as the lexer reads them; nullopt for any other
+// token.
+inline std::optional<std::string> hex_literal_bytes(std::string_view tok) {
+  std::string_view digits;
+  int bits = 0;
+  if (tok.size() > 2 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X')) {
+    digits = tok.substr(2);
+    bits = 4;
+  } else if (tok.size() > 2 && tok[0] == '0' && (tok[1] == 'b' || tok[1] == 'B')) {
+    digits = tok.substr(2);
+    bits = 1;
+  } else if (tok.size() >= 3 && tok[1] == '\'' && tok.back() == '\'') {
+    if (tok[0] == 'x' || tok[0] == 'X') {
+      bits = 4;
+    } else if (tok[0] == 'b' || tok[0] == 'B') {
+      bits = 1;
+    } else {
+      return std::nullopt;
+    }
+    digits = tok.substr(2, tok.size() - 3);
+  } else {
+    return std::nullopt;
+  }
+  const size_t per_byte = static_cast<size_t>(8 / bits);
+  std::string padded((per_byte - digits.size() % per_byte) % per_byte, '0');
+  padded += digits;
+  std::string out;
+  for (size_t i = 0; i < padded.size(); i += per_byte) {
+    unsigned v = 0;
+    for (size_t j = 0; j < per_byte; ++j) {
+      const char d = static_cast<char>(std::tolower(static_cast<unsigned char>(padded[i + j])));
+      const int x = d >= '0' && d <= '9' ? d - '0' : d >= 'a' && d <= 'f' ? d - 'a' + 10 : -1;
+      if (x < 0 || x >= (1 << bits)) return std::nullopt;
+      v = (v << bits) | static_cast<unsigned>(x);
+    }
+    out.push_back(static_cast<char>(v));
+  }
+  return out;
+}
+
 // Percent-encodes everything but RFC 3986's unreserved characters and `keep`.
 inline std::string percent_encode(std::string_view s, std::string_view keep = {}) {
   static const char *hex = "0123456789ABCDEF";
