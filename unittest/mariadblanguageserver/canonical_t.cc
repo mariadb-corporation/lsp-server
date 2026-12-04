@@ -98,9 +98,9 @@ Canonical_item view_item(const std::string &sql, bool stored) {
   return it;
 }
 
-// The expression inside PARTITION BY [LINEAR] HASH|RANGE|LIST|KEY (...).
+// The expression inside PARTITION BY [LINEAR] HASH|RANGE|LIST|KEY [ALGORITHM = a] (...).
 std::string partition_expression(const std::string &p) {
-  static const std::regex re(R"(^PARTITION BY (?:LINEAR )?(?:HASH|RANGE|LIST|KEY)\s*\()",
+  static const std::regex re(R"(^PARTITION BY (?:LINEAR )?(?:HASH|RANGE|LIST|KEY(?: ALGORITHM\s*=\s*\w+)?)\s*\()",
                              std::regex::icase);
   std::smatch m;
   if (!std::regex_search(p, m, re)) return "";
@@ -116,7 +116,8 @@ std::string partition_expression(const std::string &p) {
 
 // A table case's expressions, by a name that pairs them across the two
 // texts: its checks (without the json_valid() the server adds to a JSON
-// column), generated columns, defaults, ON UPDATE and partitioning.
+// column), generated columns, defaults, ON UPDATE, the partitioning
+// expression and the whole PARTITION BY clause.
 std::map<std::string, Canonical_item> table_items(const std::string &sql, Canonical_table *table) {
   const auto o = outline_of(sql);
   std::map<std::string, Canonical_item> out;
@@ -154,6 +155,10 @@ std::map<std::string, Canonical_item> table_items(const std::string &sql, Canoni
   }
   const std::string pe = partition_expression(t->partitioning);
   if (!pe.empty()) add("part", pe, "");
+  if (!t->partitioning.empty()) {
+    add("partitioning", t->partitioning, "");
+    out["partitioning"].kind = Canonical_kind::partitioning;
+  }
   return out;
 }
 
@@ -495,6 +500,163 @@ TEST(Canonical, reasons) {
   EXPECT_EQ(expr_reason("nosuch > 0"), "unresolved-column");
   // A qualified column of a table not in the catalog keeps its name.
   EXPECT_TRUE(query_key("SELECT m.id FROM missing m"));
+}
+
+// ---------------------------------------------------------------- partitioning
+
+Canonical_result part_result(const std::string &text, const std::string &table = "p") {
+  Canonical_catalog c = shop();
+  c.tables.push_back({"p", {{"id", "int(11)"}, {"a", "int(11)"}, {"s", "varchar(10)"},
+                            {"dt", "date"}, {"untyped", ""}}});
+  Canonical_item it;
+  it.kind = Canonical_kind::partitioning;
+  it.text = text;
+  it.table = table;
+  return key_of(c, it);
+}
+
+std::optional<std::string> part_key(const std::string &text) { return part_result(text).key; }
+
+std::string part_reason(const std::string &text, const std::string &table = "p") {
+  const auto r = part_result(text, table);
+  EXPECT_FALSE(r.key) << text;
+  return r.reason;
+}
+
+#define EXPECT_SAME_PART(a, b)                    \
+  do {                                            \
+    const auto ka = part_key(a);                  \
+    ASSERT_TRUE(ka) << (a);                       \
+    EXPECT_EQ(ka, part_key(b)) << (a) << " / " << (b); \
+  } while (0)
+#define EXPECT_OTHER_PART(a, b)                   \
+  do {                                            \
+    const auto ka = part_key(a);                  \
+    const auto kb = part_key(b);                  \
+    ASSERT_TRUE(ka) << (a);                       \
+    ASSERT_TRUE(kb) << (b);                       \
+    EXPECT_NE(ka, kb) << (a) << " / " << (b);     \
+  } while (0)
+
+TEST(Canonical, partitioning_counts_and_types) {
+  EXPECT_TRUE(part_key("PARTITION BY HASH (id)")->starts_with("p1:"));
+  EXPECT_SAME_PART("PARTITION BY HASH (id)", "partition by hash(`ID`) PARTITIONS 1");
+  EXPECT_SAME_PART("PARTITION BY HASH (id + 1) PARTITIONS 2",
+                   "/*!50100 PARTITION BY HASH (`id` + 1)\nPARTITIONS 2 */");
+  EXPECT_SAME_PART("PARTITION BY HASH (MOD(a, 7))", "PARTITION BY HASH (`a` MOD 7)");
+  EXPECT_SAME_PART("PARTITION BY HASH (id) PARTITIONS 2 (PARTITION a, PARTITION B)",
+                   "PARTITION BY HASH (`id`) (PARTITION `a` ENGINE = InnoDB, PARTITION `b` ENGINE = InnoDB)");
+  EXPECT_SAME_PART("PARTITION BY SYSTEM_TIME", "PARTITION BY SYSTEM_TIME PARTITIONS 2");
+  EXPECT_SAME_PART("PARTITION BY KEY ALGORITHM = 2 (a)", "PARTITION BY KEY (`a`)");
+  EXPECT_SAME_PART("PARTITION BY KEY ALGORITHM = MYSQL55 (a)", "PARTITION BY KEY (a)");
+  EXPECT_SAME_PART("PARTITION BY LINEAR KEY ALGORITHM = 1 (a)",
+                   "PARTITION BY LINEAR KEY ALGORITHM = MYSQL51 (`a`)");
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) SUBPARTITION BY HASH (a) SUBPARTITIONS 2 "
+                   "(PARTITION p0 VALUES LESS THAN (5) (SUBPARTITION s0, SUBPARTITION s1))",
+                   "PARTITION BY RANGE (id) SUBPARTITION BY HASH (a) "
+                   "(PARTITION p0 VALUES LESS THAN (5) (SUBPARTITION `S0`, SUBPARTITION 's1'))");
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) SUBPARTITION BY KEY (a) (PARTITION p0 VALUES LESS THAN (5))",
+                   "PARTITION BY RANGE (id) SUBPARTITION BY KEY (a) SUBPARTITIONS 1 "
+                   "(PARTITION p0 VALUES LESS THAN (5))");
+  EXPECT_SAME_PART("PARTITION BY SYSTEM_TIME INTERVAL 2 WEEK STARTS '2020-1-1' AUTO",
+                   "PARTITION BY SYSTEM_TIME INTERVAL 14 DAY STARTS TIMESTAMP'2020-01-01 00:00:00' AUTO "
+                   "PARTITIONS 2");
+  EXPECT_SAME_PART("PARTITION BY SYSTEM_TIME LIMIT 10 (PARTITION p0 HISTORY, PARTITION pn CURRENT)",
+                   "PARTITION BY SYSTEM_TIME LIMIT 10 (PARTITION `p0` HISTORY ENGINE = InnoDB, "
+                   "PARTITION `pn` CURRENT ENGINE = InnoDB)");
+
+  EXPECT_OTHER_PART("PARTITION BY HASH (id) PARTITIONS 2", "PARTITION BY HASH (id) PARTITIONS 3");
+  EXPECT_OTHER_PART("PARTITION BY HASH (id)", "PARTITION BY LINEAR HASH (id)");
+  EXPECT_OTHER_PART("PARTITION BY HASH (id)", "PARTITION BY KEY (id)");
+  EXPECT_OTHER_PART("PARTITION BY KEY (id, a)", "PARTITION BY KEY (a, id)");
+  EXPECT_OTHER_PART("PARTITION BY KEY (a)", "PARTITION BY KEY ALGORITHM = CRC32C (a)");
+  EXPECT_OTHER_PART("PARTITION BY HASH (id) (PARTITION a, PARTITION b)",
+                    "PARTITION BY HASH (id) (PARTITION a, PARTITION c)");
+  EXPECT_OTHER_PART("PARTITION BY SYSTEM_TIME LIMIT 10", "PARTITION BY SYSTEM_TIME LIMIT 10 AUTO");
+  EXPECT_OTHER_PART("PARTITION BY RANGE (id) SUBPARTITION BY HASH (a) SUBPARTITIONS 2 "
+                    "(PARTITION p0 VALUES LESS THAN (5))",
+                    "PARTITION BY RANGE (id) SUBPARTITION BY HASH (a) SUBPARTITIONS 3 "
+                    "(PARTITION p0 VALUES LESS THAN (5))");
+}
+
+TEST(Canonical, partitioning_values_and_options) {
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (-5), "
+                   "PARTITION p1 VALUES LESS THAN (5 + 6 * 2), PARTITION p2 VALUES LESS THAN (0040 DIV 2))",
+                   "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (-5), "
+                   "PARTITION p1 VALUES LESS THAN (17), PARTITION p2 VALUES LESS THAN (20))");
+  EXPECT_SAME_PART("PARTITION BY RANGE (TO_DAYS(dt)) (PARTITION p0 VALUES LESS THAN (TO_DAYS('2000-02-29')), "
+                   "PARTITION p1 VALUES LESS THAN (TO_SECONDS(DATE'2020-01-01')), "
+                   "PARTITION p2 VALUES LESS THAN (MONTH('2020-12-01') + DAY('2020-01-31')))",
+                   "PARTITION BY RANGE (to_days(`dt`)) (PARTITION p0 VALUES LESS THAN (730544), "
+                   "PARTITION p1 VALUES LESS THAN (63745056000), PARTITION p2 VALUES LESS THAN (43))");
+  EXPECT_SAME_PART("PARTITION BY LIST (a) (PARTITION p0 VALUES IN (3, NULL, 1), PARTITION p1 VALUES IN ((2), (4)))",
+                   "PARTITION BY LIST (`a`) (PARTITION `p0` VALUES IN (NULL,3,1), PARTITION `p1` VALUES IN (2,4))");
+  EXPECT_SAME_PART("PARTITION BY LIST (a) (p0 VALUES IN (1), PARTITION pd DEFAULT)",
+                   "PARTITION BY LIST (a) (PARTITION P0 VALUES IN (1), PARTITION pd DEFAULT)");
+  EXPECT_SAME_PART("PARTITION BY LIST COLUMNS (s) (PARTITION p0 VALUES IN ('a', 'b'))",
+                   "PARTITION BY LIST COLUMNS (`s`) (PARTITION p0 VALUES IN (('a'), ('b')))");
+  EXPECT_SAME_PART("PARTITION BY RANGE COLUMNS (a, s, dt) (PARTITION p0 VALUES LESS THAN (-1, 7, '2020-01-01'))",
+                   "PARTITION BY RANGE COLUMNS (a, s, dt) (PARTITION p0 VALUES LESS THAN (-1, '7', '2020-01-01'))");
+  EXPECT_SAME_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) STORAGE ENGINE = InnoDB "
+                   "COMMENT 'x' MAX_ROWS 0 MIN_ROWS = 2 TABLESPACE ts COMMENT = 'y')",
+                   "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) MIN_ROWS = 2 COMMENT = 'y' "
+                   "ENGINE = InnoDB)");
+
+  EXPECT_OTHER_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10))",
+                    "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (11))");
+  EXPECT_OTHER_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10))",
+                    "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN MAXVALUE)");
+  EXPECT_OTHER_PART("PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1, 3))",
+                    "PARTITION BY LIST (a) (PARTITION p0 VALUES IN (3, 1))");
+  EXPECT_OTHER_PART("PARTITION BY LIST COLUMNS (s) (PARTITION p0 VALUES IN ('a'))",
+                    "PARTITION BY LIST COLUMNS (s) (PARTITION p0 VALUES IN ('A'))");
+  EXPECT_OTHER_PART("PARTITION BY RANGE COLUMNS (a) (PARTITION p0 VALUES LESS THAN (1))",
+                    "PARTITION BY RANGE COLUMNS (a) (PARTITION p0 VALUES LESS THAN (MAXVALUE))");
+  EXPECT_OTHER_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) COMMENT 'x')",
+                    "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) COMMENT 'X')");
+  EXPECT_OTHER_PART("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) MAX_ROWS 10)",
+                    "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) MIN_ROWS 10)");
+}
+
+TEST(Canonical, partitioning_reasons) {
+  EXPECT_EQ(part_reason("PARTITION BY HASH (id)", "nosuch"), "unknown-table");
+  EXPECT_EQ(part_reason("PARTITION BY KEY (id)", "nosuch"), "unknown-table");
+  EXPECT_EQ(part_reason("PARTITION BY KEY (nosuch)"), "unresolved-column");
+  EXPECT_EQ(part_reason("PARTITION BY HASH (nosuch)"), "unresolved-column");
+  EXPECT_EQ(part_reason("PARTITION BY HASH (nosuch_fn(id))"), "unknown-function");
+  EXPECT_EQ(part_reason("HASH (id)"), "syntax-error");
+  EXPECT_EQ(part_reason("ENGINE = InnoDB PARTITION BY HASH (id)"), "syntax-error");
+  EXPECT_EQ(part_reason("PARTITION BY HASH (id) AS SELECT 1"), "syntax-error");
+  EXPECT_EQ(part_reason("PARTITION BY HASH (id); PARTITION BY HASH (id)"), "syntax-error");
+  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY_HOUR STARTS '2020-01-01'"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY STARTS 5"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (UNIX_TIMESTAMP('2020-01-01')))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_DAYS('2020-02-30')))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_DAYS(TIME'2020-01-01 10:00:00')))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (TO_SECONDS(DATE'2020-01-01 10:00:00')))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY SYSTEM_TIME INTERVAL 1 DAY STARTS TIME'2020-01-01 00:00:00'"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (99999999999999999999))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) DATA DIRECTORY = '/x')"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (5) `page_compressed` = 1)"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE (id) SUBPARTITION BY HASH (a) "
+                        "(PARTITION p0 VALUES LESS THAN (5) COMMENT 'x' (SUBPARTITION s0))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (untyped) (PARTITION p0 VALUES LESS THAN (5))"), "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (s) (PARTITION p0 VALUES LESS THAN (_latin1'a'))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (dt) (PARTITION p0 VALUES LESS THAN (DATE'2020-01-01'))"),
+            "unsupported");
+  EXPECT_EQ(part_reason("PARTITION BY RANGE COLUMNS (dt) INTERVAL 1 DAY"), "unsupported");
+  // A RANGE COLUMNS string for a column without a type is its value either way.
+  EXPECT_TRUE(part_key("PARTITION BY RANGE COLUMNS (untyped) (PARTITION p0 VALUES LESS THAN ('5'))"));
 }
 
 TEST(Canonical, request_and_answer) {

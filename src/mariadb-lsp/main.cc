@@ -114,10 +114,12 @@ const char *const k_usage =
     "  describe what each statement of a SQL file does, as JSON: its verb,\n"
     "           kind, IF [NOT] EXISTS / OR REPLACE / TEMPORARY, the objects it\n"
     "           names, and the REST service and schema it acts on\n"
-    "  canonical keys of view queries and of check, generated, default and\n"
-    "           partitioning expressions (--request FILE, or a FILE or - holding\n"
-    "           the request), as JSON: equal keys mean the same, the server's\n"
-    "           own rewrites folded (docs/canonical-format.md)\n"
+    "  canonical keys of view queries, of check, generated, default and\n"
+    "           partitioning expressions and of PARTITION BY clauses (--request\n"
+    "           FILE, or a FILE or - holding the request), as JSON: equal keys\n"
+    "           mean the same, the server's own rewrites folded\n"
+    "           (docs/canonical-format.md)\n"
+    "@CANONICAL_KINDS@"
     "  split    list the statements of a SQL file\n"
     "  tokens   list the tokens of every statement of a SQL file\n"
     "  tree     print the parse tree of every statement of a SQL file\n"
@@ -225,8 +227,9 @@ struct Options {
   bool list_features = false;  // outline: --features
 };
 
-// The usage text, with the `edit ops:` line (the ops this binary does) and
-// the `outline features:` line, which msm and the VS Code extension read to
+// The usage text, with the `edit ops:` line (the ops this binary does), the
+// `canonical kinds:` line (the item kinds it keys) and the
+// `outline features:` line, which msm and the VS Code extension read to
 // tell what they may send and expect.
 std::string usage() {
   std::string u = k_usage;
@@ -235,6 +238,7 @@ std::string usage() {
     if (at != std::string::npos) u.replace(at, marker.size(), "           " + line + "\n");
   };
   fill("@EDIT_OPS@", "edit ops: " + mdbls::supported_edit_ops());
+  fill("@CANONICAL_KINDS@", "canonical kinds: " + mdbls::supported_canonical_kinds());
   std::string features;
   for (const char *f : mdbls::outline_features()) features += std::string(" ") + f;
   fill("@OUTLINE_FEATURES@", "outline features:" + features);

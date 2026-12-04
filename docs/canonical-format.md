@@ -1,8 +1,8 @@
 # Canonical keys: the `canonical` command (format 1)
 
-`mariadb-lsp canonical` tells whether two texts of a view's query, or of a check, generated
-column, `DEFAULT`, `ON UPDATE` or partitioning expression, mean the same, where one of them is
-the form a MariaDB server stored. The server keeps only its own rewrite of these texts
+`mariadb-lsp canonical` tells whether two texts of a view's query, of a check, generated
+column, `DEFAULT`, `ON UPDATE` or partitioning expression, or of a table's whole
+`PARTITION BY` clause, mean the same, where one of them is the form a MariaDB server stored. The server keeps only its own rewrite of these texts
 (``select `t`.`id` AS `id` from `t` `` for `SELECT id FROM t`, `locate('@',n)` for
 `INSTR(n,'@')`), so a text comparison cannot tell a rewrite from a change. msm_plugin
 (mariadb-shell-plugins) asks for keys of the pairs its live comparison
@@ -19,7 +19,10 @@ mariadb-lsp canonical - < REQUEST.json
 - **Exit:** 0 when the request could be read, also when items have no key (that is in the
   answer); 2 for usage errors, an unreadable file, or a request that is not format 1.
 - **Detection:** a line starting `  canonical ` in `mariadb-lsp --help`. Binaries without the
-  command exit 2 on it.
+  command exit 2 on it. The item kinds a binary keys are on a line of their own below it,
+  `canonical kinds:` and the kinds separated by blanks (`canonical kinds: query expression
+  partitioning`); a binary without that line keys `query` and `expression` only, and exits 2
+  on a request holding another kind.
 - `--sql-mode` is the `sql_mode` the texts are read with (`ANSI_QUOTES` changes what `"x"`
   is, `NO_BACKSLASH_ESCAPES` what `'\n'` is); the default is the server's default mode.
 
@@ -36,7 +39,8 @@ mariadb-lsp canonical - < REQUEST.json
   {"id": "1", "kind": "query", "text": "SELECT id FROM t", "columns": null},
   {"id": "2", "kind": "query", "text": "select `t`.`id` AS `id` from `t`"},
   {"id": "3", "kind": "expression", "table": "t", "text": "INSTR(n, '@') = 0"},
-  {"id": "4", "kind": "expression", "table": "t", "column": "a", "text": "1.0"}
+  {"id": "4", "kind": "expression", "table": "t", "column": "a", "text": "1.0"},
+  {"id": "5", "kind": "partitioning", "table": "t", "text": "PARTITION BY HASH (id) PARTITIONS 2"}
  ]}
 ```
 
@@ -55,10 +59,10 @@ An item:
 | Member | Meaning |
 | --- | --- |
 | `id` | echoed in the answer |
-| `kind` | `query`: a view's definition, its `SELECT` (or `WITH`, `VALUES`) with its `WITH ... CHECK OPTION` when it has one, as the outline's `definition` or what follows `AS` in `SHOW CREATE VIEW`. `expression`: one expression |
+| `kind` | `query`: a view's definition, its `SELECT` (or `WITH`, `VALUES`) with its `WITH ... CHECK OPTION` when it has one, as the outline's `definition` or what follows `AS` in `SHOW CREATE VIEW`. `expression`: one expression. `partitioning`: a table's `PARTITION BY` clause, as the outline's `partitioning` member or as it follows the table options in `SHOW CREATE TABLE` (a `/*!50100 ... */` around it is read as the server reads it) |
 | `text` | the text |
 | `columns` | `query`: the view's column list, or null / absent. `CREATE VIEW v (k, l) AS SELECT id, a` gives the key of ``select `t`.`id` AS `k`, `t`.`a` AS `l` ``, as the server stores it |
-| `table` | `expression`: the table whose columns the expression names |
+| `table` | `expression`, `partitioning`: the table whose columns the text names. For `partitioning`, its `column_type`s are also what a number in a `COLUMNS` value list is read by |
 | `column` | `expression`: the column whose `DEFAULT` the text is. Needed for a `DEFAULT` that is a lone literal, which the server stores in the column's own form (`DOUBLE DEFAULT 1.0` as `DEFAULT 1`, `BIT(1) DEFAULT 0` as `DEFAULT b'0'`): the key is then the value in the column's type, from its `column_type` |
 
 ## Answer
@@ -81,7 +85,7 @@ form may change with any release, and keys are compared only between answers of 
 
 | `reason` | Meaning |
 | --- | --- |
-| `syntax-error` | the text does not parse, holds more than one statement, or is not one expression |
+| `syntax-error` | the text does not parse, holds more than one statement, or is not one expression (`partitioning`: not one `PARTITION BY` clause) |
 | `unknown-function` | a call of a function that is neither built in nor in `routines` |
 | `unknown-table` | a table that is neither in `tables`, `views` nor a `WITH` of the query, whose columns a `*` or an unqualified column needs |
 | `unresolved-column` | a column no table in scope has |
@@ -136,6 +140,34 @@ SQL the server reads again.
   a named window used in `OVER w` is its definition; `GROUP_CONCAT` without `SEPARATOR` is
   `SEPARATOR ','`.
 
+## What the key of a `PARTITION BY` clause folds
+
+The server writes the clause back from what it understood (`generate_partition_syntax` in its
+`sql_partition.cc`); the key is that form, with:
+
+- The partitioning and subpartitioning expressions keyed by the rules above, against the
+  item's `table`. `KEY` and `COLUMNS` column lists by name, case ignored, in their order; a
+  name the table lacks is `unresolved-column`, a `table` the catalog lacks `unknown-table`.
+  `KEY ALGORITHM = 2` and `MYSQL55` are the default (written as nothing), `ALGORITHM = 1` is
+  `MYSQL51`.
+- `PARTITIONS n` and `SUBPARTITIONS n` against the listed partitions and subpartitions: a
+  count goes with a list only where nothing is listed, and is then 1 when not written (2 for
+  `SYSTEM_TIME`).
+- Partition and subpartition names, case ignored; the `PARTITION` keyword before a partition's
+  name.
+- `VALUES LESS THAN` and `VALUES IN` of `RANGE` and `LIST` by the integer the server computes
+  and writes back: integers, `+`, `-`, `*`, `DIV`, and `TO_DAYS`, `TO_SECONDS`, `YEAR`,
+  `MONTH`, `DAY` of a date literal (`TO_DAYS('2020-01-01')` is `737790`). In `VALUES IN`,
+  `NULL` comes first, as the server writes it; the other values keep their order.
+- `COLUMNS` values by value: a string as its value, a number for an integer column as the
+  number, a number for another column as its string (`7` for a `VARCHAR` is `'7'`); `(('a'),
+  ('b'))` and `('a', 'b')` for one column.
+- Partition options by name, in any order, the last of a name winning: `ENGINE` (the
+  server writes the table's own for each partition; the table's engine is not part of this
+  key), `TABLESPACE` and a `MAX_ROWS` or `MIN_ROWS` of 0 dropped as the server drops them.
+- `SYSTEM_TIME INTERVAL n WEEK` is `INTERVAL 7n DAY`, `QUARTER` `3n MONTH`; `STARTS` a date
+  or datetime literal as the `TIMESTAMP` it is.
+
 ## What has no key (`unsupported`)
 
 A select alias named in `GROUP BY`, `HAVING` or `ORDER BY`; a column in the `ORDER BY` of a
@@ -145,3 +177,11 @@ parameters; optimizer hints; `||` under `PIPES_AS_CONCAT`; a window based on ano
 NOT x` of a value that is not a truth value; `ALL` / `ANY` subqueries; a literal `DEFAULT`
 without its column's `column_type`, or one whose stored form is not plain (temporal types, a
 value the server rounds); a text nested deeper than 4000 levels.
+
+In a `PARTITION BY` clause: a `RANGE` or `LIST` value other than the ones above (as
+`UNIX_TIMESTAMP(...)`, which hangs on the time zone) or past 2^62; a `COLUMNS` value that is
+no plain string, number or `NULL` (an expression, a temporal literal, a string with a charset
+introducer), and a number for a column without `column_type`; `DATA DIRECTORY`, `INDEX
+DIRECTORY` and engine-defined partition options; options on a partition whose subpartitions
+are listed; `RANGE COLUMNS ... INTERVAL`; `SYSTEM_TIME INTERVAL` without `STARTS` (the server
+takes the time of the `CREATE`), with a compound unit or a value that is no number.

@@ -2,7 +2,7 @@
 
 Part of the project context; the index is [../PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md).
 
-`mariadb-lsp canonical` keys a view's query or an expression (check, generated column, `DEFAULT`, `ON UPDATE`, partitioning) so that what was written and the server's stored rewrite of it (`SHOW CREATE VIEW` / `TABLE`) get the same key, and a change gets another. msm_plugin's live drift check (`msm.compare_live_schema`, mariadb-shell-plugins #175) sends the pairs its text comparison could not settle. Plan `docs/plans/canonical-keys.md`, contract `docs/canonical-format.md` (format 1).
+`mariadb-lsp canonical` keys a view's query, an expression (check, generated column, `DEFAULT`, `ON UPDATE`, partitioning) or a table's whole `PARTITION BY` clause (kind `partitioning`, plan section 12) so that what was written and the server's stored rewrite of it (`SHOW CREATE VIEW` / `TABLE`) get the same key, and a change gets another. msm_plugin's live drift check (`msm.compare_live_schema`, mariadb-shell-plugins #175) sends the pairs its text comparison could not settle. Plan `docs/plans/canonical-keys.md`, contract `docs/canonical-format.md` (format 1).
 
 ## Files
 
@@ -19,10 +19,11 @@ Part of the project context; the index is [../PROJECT_CONTEXT.md](../PROJECT_CON
 - A view the query reads without a column list gets its names from parsing its `definition`; these are cached per key in `Context::view_names` by (name, depth), and recursion stops at depth 8.
 - Keyword-built functions and operators (`POSITION`, `SUBSTRING`, `TRIM`, `ADDDATE`/`DATE_ADD`, `MOD`, `SOUNDS LIKE`, `->`/`->>`, `BINARY`) are mapped by hand in `keyword_call`, `trim`, `predicate`, `bit_expr`, `primary_expr`, `simple_expr`; every other grammar rule keeps its tokens (`g:<rule>`).
 - An expression item whose `table` the catalog lacks fails with `unknown-table` as soon as it names a column. Non-string item ids are echoed as their JSON text.
+- A `partitioning` item is parsed after `CREATE TABLE mdbls_canonical (mdbls_canonical INT) ` and keyed by `Canon::partitioning` (`p1:`), mirroring the server's `generate_partition_syntax` (`sql_partition.cc`): what it writes back is what is folded. RANGE/LIST values are computed (`value_of`: integers, `+ - * DIV`, `TO_DAYS`, `TO_SECONDS`, `YEAR`, `MONTH`, `DAY` of a date literal) in checked `long long`, no `__int128` (MSVC). Partition `ENGINE` is dropped: the table's engine is compared by msm elsewhere.
 
 ## msm contract
 
-msm detects the command by a `--help` line starting `  canonical `; exit 0 whenever the request was read (items without a key are in the answer), 2 for usage errors or a non-format-1 request. Equal keys drop an uncertain entry, different keys make it a difference, a null key leaves it uncertain. Members are only added in format 1. msm sends no `--sql-mode` yet (see next steps).
+msm detects the command by a `--help` line starting `  canonical `, and the kinds by the `canonical kinds:` line under it (blank-separated; a new kind is added to `Canonical_kind` and to `k_kinds` in `canonical.cc`, which `supported_canonical_kinds()` lists); exit 0 whenever the request was read (items without a key are in the answer), 2 for usage errors or a non-format-1 request. Equal keys drop an uncertain entry, different keys make it a difference, a null key leaves it uncertain. Members are only added in format 1. msm sends no `--sql-mode` yet (see next steps).
 
 ## Gotchas
 
@@ -30,3 +31,5 @@ msm detects the command by a `--help` line starting `  canonical `; exit 0 whene
 - `NO_BACKSLASH_ESCAPES` comes from `sql_mode_bits`, not a substring search.
 - `ident_context` decides by `is_ident_wrapper`, a list of identifier-wrapping rules of its own (a third one besides `keywords.cc`'s `is_name_wrapper` and `semantic_tokens.cc`); a grammar change adding a wrapper must reach all three.
 - In `join()`, take `m_scopes.back()` afresh after `table_ref`: a derived table pops and pushes scopes, so a reference held across it dangles.
+- A clause in `/*!50100 ... */`: the root's last token is `END_OF_INPUT`, whose end lies after the `*/`, so "the clause reaches the end" is checked by token (nothing but `END_OF_INPUT` after it), not by byte offset.
+- New fixture cases can be collected without the command-line client (a hook may block it): run them in an MCP sandbox (`sandbox.deploy`, `db.execute_sql_script` from the MCP scratch folder) and merge the `SHOW CREATE` strings into the fixture in `cases()` order, keeping the other cases' recorded values.

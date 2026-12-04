@@ -382,13 +382,14 @@ msm detects the command by a `--help` line starting `  describe `.
 ## Canonical keys
 
 `mariadb-lsp canonical --request REQUEST.json` (or `canonical -` with the request on stdin)
-gives a key for each view query and each check, generated, `DEFAULT`, `ON UPDATE` or
-partitioning expression of a request: equal keys mean the texts mean the same, with the
+gives a key for each view query, each check, generated, `DEFAULT`, `ON UPDATE` or
+partitioning expression and each table's whole `PARTITION BY` clause of a request: equal keys mean the texts mean the same, with the
 rewrites the server applies when it stores them folded (``select `t`.`id` AS `id` from `t` ``
 for `SELECT id FROM t`, `locate('@',n)` for `INSTR(n,'@')`). Where the key cannot be sure,
 there is none, with a reason. msm_plugin's live comparison asks for the pairs a text
 comparison cannot settle. The format is in [canonical-format.md](canonical-format.md); msm
-detects the command by a `--help` line starting `  canonical `.
+detects the command by a `--help` line starting `  canonical `, and the item kinds it keys by
+the `canonical kinds:` line under it.
 
 ## Schema edits
 

@@ -288,6 +288,89 @@ TABLES = [
     ("part_expr", "partitioning",
      "id INT, d DATE, PRIMARY KEY (id, d)) PARTITION BY RANGE (YEAR(d)) "
      "(PARTITION p0 VALUES LESS THAN (2020), PARTITION p1 VALUES LESS THAN MAXVALUE) -- "),
+    ("part_hash_default", "partitioning", "id INT) PARTITION BY HASH (id) -- "),
+    ("part_hash_one", "partitioning", "id INT) PARTITION BY HASH (id) PARTITIONS 1 -- "),
+    ("part_hash_named", "partitioning",
+     "id INT) PARTITION BY HASH (id) (PARTITION a, PARTITION B) -- "),
+    ("part_hash_count_named", "partitioning",
+     "id INT) PARTITION BY HASH (id) PARTITIONS 2 (PARTITION a, PARTITION b) -- "),
+    ("part_hash_mod", "partitioning", "a INT) PARTITION BY HASH (MOD(a, 7)) PARTITIONS 2 -- "),
+    ("part_linear_hash", "partitioning",
+     "id INT) PARTITION BY LINEAR HASH (id + 1) PARTITIONS 3 -- "),
+    ("part_key_primary", "partitioning", "id INT PRIMARY KEY) PARTITION BY KEY () PARTITIONS 2 -- "),
+    ("part_key_columns", "partitioning",
+     "a INT, b INT) PARTITION BY KEY (A, b) PARTITIONS 2 -- "),
+    ("part_key_algorithm_1", "partitioning",
+     "a INT) PARTITION BY LINEAR KEY ALGORITHM = 1 (a) PARTITIONS 2 -- "),
+    ("part_key_algorithm_2", "partitioning",
+     "a INT) PARTITION BY KEY ALGORITHM = 2 (a) PARTITIONS 2 -- "),
+    ("part_key_algorithm_name", "partitioning",
+     "a INT) PARTITION BY KEY ALGORITHM = crc32c (a) PARTITIONS 2 -- "),
+    ("part_range_values", "partitioning",
+     "a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (-5), "
+     "PARTITION p1 VALUES LESS THAN (5 + 6), PARTITION p2 VALUES LESS THAN (0012)) -- "),
+    ("part_range_to_days", "partitioning",
+     "d DATE) PARTITION BY RANGE (TO_DAYS(d)) "
+     "(PARTITION p0 VALUES LESS THAN (TO_DAYS('2020-01-01')), "
+     "PARTITION p1 VALUES LESS THAN (TO_DAYS('2021-03-15 10:00:00')), "
+     "PARTITION p2 VALUES LESS THAN (YEAR('2024-02-02') * 1000), "
+     "PARTITION p3 VALUES LESS THAN MAXVALUE) -- "),
+    ("part_list", "partitioning",
+     "a INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (3, 1, NULL), "
+     "PARTITION p1 VALUES IN (2), PARTITION pd DEFAULT) -- "),
+    ("part_range_columns", "partitioning",
+     "a INT, b VARCHAR(10), d DATE) PARTITION BY RANGE COLUMNS (a, b, d) "
+     "(PARTITION p0 VALUES LESS THAN (10, 'x', '2020-01-01'), "
+     "PARTITION p1 VALUES LESS THAN (20, 'y', '2021-1-1'), "
+     "PARTITION p2 VALUES LESS THAN (MAXVALUE, MAXVALUE, MAXVALUE)) -- "),
+    ("part_list_columns", "partitioning",
+     "a INT, b CHAR(2)) PARTITION BY LIST COLUMNS (a, b) "
+     "(PARTITION p0 VALUES IN ((1, 'a'), (2, 'b')), PARTITION p1 VALUES IN ((NULL, 'c'))) -- "),
+    ("part_list_columns_one", "partitioning",
+     "b VARCHAR(5)) PARTITION BY LIST COLUMNS (b) "
+     "(PARTITION p0 VALUES IN ('a', 'b'), PARTITION p1 VALUES IN ('c', NULL)) -- "),
+    ("part_options", "partitioning",
+     "a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10) COMMENT = 'low' "
+     "MAX_ROWS = 100 STORAGE ENGINE = InnoDB, PARTITION p1 VALUES LESS THAN MAXVALUE "
+     "ENGINE InnoDB COMMENT 'it''s high' MIN_ROWS 5) -- "),
+    ("part_sub_hash", "partitioning",
+     "a INT, d DATE) PARTITION BY RANGE (YEAR(d)) SUBPARTITION BY HASH (TO_DAYS(d)) "
+     "SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN (2020), "
+     "PARTITION p1 VALUES LESS THAN MAXVALUE) -- "),
+    ("part_sub_named", "partitioning",
+     "a INT, d DATE) PARTITION BY RANGE (YEAR(d)) SUBPARTITION BY HASH (TO_DAYS(d)) "
+     "(PARTITION p0 VALUES LESS THAN (2020) (SUBPARTITION s0, SUBPARTITION s1), "
+     "PARTITION p1 VALUES LESS THAN MAXVALUE (SUBPARTITION s2 COMMENT 'x', SUBPARTITION s3)) -- "),
+    ("part_sub_key", "partitioning",
+     "a INT, b INT) PARTITION BY LIST (a) SUBPARTITION BY LINEAR KEY (b) SUBPARTITIONS 2 "
+     "(PARTITION p0 VALUES IN (1, 2), PARTITION p1 VALUES IN (3)) -- "),
+    ("part_system_time", "partitioning",
+     "a INT) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME -- "),
+    ("part_system_time_limit", "partitioning",
+     "a INT) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME LIMIT 1000 "
+     "(PARTITION p0 HISTORY, PARTITION pn CURRENT) -- "),
+    ("part_system_time_interval", "partitioning",
+     "a INT) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME INTERVAL 1 WEEK "
+     "STARTS '2020-01-01 00:00:00' PARTITIONS 3 -- "),
+    ("part_system_time_auto", "partitioning",
+     "a INT) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME INTERVAL 1 QUARTER "
+     "STARTS TIMESTAMP'2020-01-01 00:00:00' AUTO -- "),
+    ("chg_part_count", "changes", "id INT) PARTITION BY HASH (id) PARTITIONS 3 -- "),
+    ("chg_part_linear", "changes", "id INT) PARTITION BY LINEAR HASH (id) PARTITIONS 2 -- "),
+    ("chg_part_bound", "changes",
+     "id INT) PARTITION BY RANGE (id) "
+     "(PARTITION p0 VALUES LESS THAN (11), PARTITION p1 VALUES LESS THAN MAXVALUE) -- "),
+    ("chg_part_name", "changes",
+     "id INT) PARTITION BY RANGE (id) "
+     "(PARTITION q0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE) -- "),
+    ("chg_part_list", "changes",
+     "a INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (3, 1), "
+     "PARTITION p1 VALUES IN (2, NULL), PARTITION pd DEFAULT) -- "),
+    ("chg_part_key", "changes", "a INT, b INT) PARTITION BY KEY (b, a) PARTITIONS 2 -- "),
+    ("chg_part_comment", "changes",
+     "a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10) COMMENT = 'Low' "
+     "MAX_ROWS = 100, PARTITION p1 VALUES LESS THAN MAXVALUE COMMENT 'it''s high' "
+     "MIN_ROWS 5) -- "),
     ("chg_chk", "changes", "a INT, CHECK (a >= 0)"),
     ("chg_gen", "changes", "a INT, g INT AS (a + 2)"),
     ("chg_def", "changes", "a INT DEFAULT (1 + 2), u UUID DEFAULT (UUID())"),
@@ -297,6 +380,13 @@ TABLE_DIFFERS = {
     "chg_chk": ["chk_simple"],
     "chg_gen": ["gen_plus"],
     "chg_def": ["def_expr"],
+    "chg_part_count": ["part_hash"],
+    "chg_part_linear": ["part_hash"],
+    "chg_part_bound": ["part_range"],
+    "chg_part_name": ["part_range"],
+    "chg_part_list": ["part_list"],
+    "chg_part_key": ["part_key_columns"],
+    "chg_part_comment": ["part_options"],
 }
 
 _DEFINER = re.compile(
