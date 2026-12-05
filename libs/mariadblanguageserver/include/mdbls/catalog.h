@@ -331,6 +331,11 @@ struct Listing {
   // Whether every name of `type` like `name` is listed: the name is known
   // when it is there, and not there when it is not.
   bool covers(std::string_view type, std::string_view name) const;
+  // Whether a table or view called `name` is known when it is there:
+  // they share their names.
+  bool covers_relation(std::string_view name) const {
+    return covers("table", name) && covers("view", name);
+  }
   // `prefix` of `type` read in full.
   void add(std::string type, std::string prefix);
 };
@@ -349,6 +354,10 @@ struct Schema {
   // A live catalog read in part: which objects are listed.  A schema of
   // which only the name is known is partial with no parts.
   Listing listing;
+
+  // A schema of a live catalog read in part of which only the name is
+  // known.
+  static Schema name_only(std::string name);
 
   Table *table(std::string_view name);
   const Table *table(std::string_view name) const;

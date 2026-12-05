@@ -28,7 +28,6 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
-#include "catalog_builder.h"
 #include "mdbls/lsp/server.h"
 #include "text_util.h"
 
@@ -144,13 +143,10 @@ std::vector<std::string> strings(const Json &o, const char *key) {
 const char *const k_server_sql =
     "SELECT @@sql_mode AS sql_mode, VERSION() AS version, DATABASE() AS schema_name";
 
-// The first row of db.execute_sql's result: result_sets[0].rows[0], or
-// rows[0] as older shells report it.
+// The first row of db.execute_sql's result: result_sets[0].rows[0].
 const Json *first_row(const Json &result) {
   const Json *sets = member(result, "result_sets");
-  const Json *rows = sets != nullptr && sets->IsArray() && !sets->Empty()
-                         ? member((*sets)[0], "rows")
-                         : member(result, "rows");
+  const Json *rows = sets != nullptr && sets->IsArray() && !sets->Empty() ? member((*sets)[0], "rows") : nullptr;
   return rows != nullptr && rows->IsArray() && !rows->Empty() ? &(*rows)[0] : nullptr;
 }
 
@@ -180,8 +176,7 @@ struct Reading {
 
   // A listing call's rows into `out` (at most k_list_page); false when
   // the answer is not a list.
-  bool rows(std::string_view tool, const rapidjson::Document &d, Listed_names &out, bool objects,
-            const char *type) {
+  bool rows(std::string_view tool, const rapidjson::Document &d, Listed_names &out, bool objects) {
     if (!d.IsArray()) {
       error = std::string(tool) + ": not a list";
       return false;
@@ -192,7 +187,7 @@ struct Reading {
       Listed_names::Name n;
       n.name = text(r, objects ? "name" : "schema_name");
       if (n.name.empty()) continue;
-      n.type = type != nullptr ? type : objects ? text(r, "type") : "schema";
+      n.type = objects ? text(r, "type") : "schema";
       if (const auto comment = nonempty(r, objects ? "comment" : "schema_comment")) n.comment = *comment;
       out.names.push_back(std::move(n));
     }
@@ -204,70 +199,19 @@ struct Reading {
     rapidjson::Document d;
     out = {"", "schema", prefix, false, {}};
     return run("db.list_schemas", listing_arguments(nullptr, {}, prefix), &d) &&
-           rows("db.list_schemas", d, out, false, nullptr);
+           rows("db.list_schemas", d, out, false);
   }
 
-  // A page of the objects of `type` of `schema` starting with `prefix`.
-  bool list_objects(const std::string &schema, const char *type, const std::string &prefix,
-                    Listed_names &out) {
+  // A page of the objects of every type of `schema` starting with
+  // `prefix`: db.list_objects with object_type "all".
+  bool list_objects(const std::string &schema, const std::string &prefix, Listed_names &out) {
     rapidjson::Document d;
-    out = {schema, type, prefix, false, {}};
-    return run("db.list_objects", listing_arguments(&schema, type, prefix), &d) &&
-           rows("db.list_objects", d, out, true, type);
+    out = {schema, "", prefix, false, {}};
+    return run("db.list_objects", listing_arguments(&schema, "all", prefix), &d) &&
+           rows("db.list_objects", d, out, true);
   }
 
-  // The objects of `types` in `schema` starting with `prefix`: one call for
-  // every type (object_type "all") where the tool has it, else one per
-  // type.  Into `out`.
-  bool list_objects(const std::string &schema, const std::set<std::string> &types,
-                    const std::string &prefix, std::vector<Listed_names> &out) {
-    bool all_types = options.state == nullptr || !options.state->no_all_types;
-    const auto no_all_types = [&] {
-      all_types = false;
-      if (options.state != nullptr) options.state->no_all_types = true;
-    };
-    std::set<std::string> left = types;
-    if (all_types) {
-      rapidjson::Document d;
-      if (run("db.list_objects", listing_arguments(&schema, "all", prefix), &d)) {
-        Listed_names got{schema, "", prefix, false, {}};
-        // A tool that does not know "all" may list tables without types.
-        const bool typed = d.IsArray() && std::all_of(d.Begin(), d.End(), [](const Json &r) {
-                             return member(r, "type") != nullptr;
-                           });
-        if (typed && rows("db.list_objects", d, got, true, nullptr)) {
-          out.push_back(std::move(got));
-          return true;
-        }
-        no_all_types();
-      } else if (!permanent) {
-        return false;
-      } else {
-        // Refused for good: no "all" here, unless the schema is what the
-        // tool refuses, which a call for one type tells.
-        const std::string refused = error;
-        Listed_names first;
-        if (!list_objects(schema, left.begin()->c_str(), prefix, first)) {
-          // Refused too: the schema is what the tool refuses.  A failure
-          // that may pass says nothing either way and stands as it is.
-          if (permanent) error = refused;
-          return false;
-        }
-        no_all_types();
-        left.erase(left.begin());
-        out.push_back(std::move(first));
-      }
-      error.clear();
-      permanent = false;
-    }
-    for (const auto &type : left) {
-      Listed_names got;
-      if (!list_objects(schema, type.c_str(), prefix, got)) return false;
-      out.push_back(std::move(got));
-    }
-    return true;
-  }
-
+  // A routine's details.
   bool details(const std::string &schema, const std::string &name, const char *type,
                rapidjson::Document *out) {
     return run("db.get_object_details",
@@ -294,10 +238,9 @@ struct Reading {
   bool schema_objects(const std::string &schema, const std::vector<Object_key> &keys, Catalog_details &out) {
     // Tables and views share their names: no name twice.
     std::vector<std::string> names;
+    std::set<std::string, Iless> seen;
     for (const auto &k : keys) {
-      if (std::none_of(names.begin(), names.end(), [&](const std::string &n) { return iequals(n, k.name); })) {
-        names.push_back(k.name);
-      }
+      if (seen.insert(k.name).second) names.push_back(k.name);
     }
     for (size_t i = 0; i < names.size(); i += k_schema_columns_page) {
       const std::vector<std::string> page(names.begin() + static_cast<std::ptrdiff_t>(i),
@@ -334,72 +277,6 @@ void read_columns(const Json &details, Table *table, View *view) {
 std::string key_kind(const Json &o, const char *key) {
   const std::string type = upper(text(o, key));
   return type == "PRIMARY KEY" ? "primary" : type == "UNIQUE" ? "unique" : "";
-}
-
-// The primary key and the unique keys: one row per constrained column,
-// in constraint order.  Foreign keys come from the references.
-void read_constraints(const Json &details, Table &t) {
-  const Json *rows = member(details, "constraints");
-  if (rows == nullptr || !rows->IsArray()) return;
-  for (const auto &r : rows->GetArray()) {
-    const std::string kind = key_kind(r, "constraint_type");
-    if (kind.empty()) continue;
-    const std::string name = text(r, "constraint_name");
-    if (t.indexes.empty() || t.indexes.back().name != name || t.indexes.back().kind != kind) {
-      Index ix;
-      ix.name = name;
-      ix.kind = kind;
-      t.indexes.push_back(std::move(ix));
-    }
-    if (const auto column = nonempty(r, "column_name")) t.indexes.back().key_parts.emplace_back().column = *column;
-  }
-}
-
-// The foreign keys of the table itself (the n:1 references) into `t`, and
-// those of other tables that point at it (1:1 and 1:n) into `incoming`.
-void read_references(const Json &details, const std::string &schema, Table &t,
-                     Catalog_details *incoming) {
-  const Json *rows = member(details, "references");
-  if (rows == nullptr || !rows->IsArray()) return;
-  for (const auto &r : rows->GetArray()) {
-    const Json *mapping = member(r, "reference_mapping");
-    rapidjson::Document parsed;
-    if (mapping != nullptr && mapping->IsString()) {
-      // Not expanded by the tool: as the server assembled it.
-      parsed.Parse(mapping->GetString(), mapping->GetStringLength());
-      if (parsed.HasParseError()) continue;
-      mapping = &parsed;
-    }
-    if (mapping == nullptr) continue;
-    const std::string kind = text(*mapping, "kind");
-    Foreign_key fk;
-    const std::string constraint = text(*mapping, "constraint");
-    fk.name = constraint.substr(constraint.find('.') == std::string::npos ? 0 : constraint.find('.') + 1);
-    const Json *pairs = member(*mapping, "column_mapping");
-    if (kind == "n:1") {
-      fk.ref_schema = text(*mapping, "referenced_schema");
-      fk.ref_table = text(*mapping, "referenced_table");
-      if (pairs != nullptr && pairs->IsArray()) {
-        for (const auto &pair : pairs->GetArray()) {
-          fk.columns.push_back(text(pair, "base"));
-          fk.ref_columns.push_back(text(pair, "ref"));
-        }
-      }
-      t.foreign_keys.push_back(std::move(fk));
-    } else if (incoming != nullptr) {
-      // "referenced" is the other table here, and "base" this one's column.
-      fk.ref_schema = schema;
-      fk.ref_table = t.name;
-      if (pairs != nullptr && pairs->IsArray()) {
-        for (const auto &pair : pairs->GetArray()) {
-          fk.columns.push_back(text(pair, "ref"));
-          fk.ref_columns.push_back(text(pair, "base"));
-        }
-      }
-      incoming->incoming.emplace_back(text(*mapping, "referenced_schema"),
-                                      text(*mapping, "referenced_table"), std::move(fk));
-    }
-  }
 }
 
 void read_routine(const Json &details, Routine &rt) {
@@ -479,18 +356,14 @@ std::optional<Live_snapshot> fetch_mcp_catalog(const Tool_caller &call, std::str
   if (!reading.list_schemas("", schemas)) return fail();
   std::vector<Schema> out;
   for (const auto &n : schemas.names) {
-    Schema &sc = out.emplace_back();
-    sc.name = n.name;
-    sc.declared = true;
     // Its objects are listed when a request needs them.
-    sc.listing.partial = true;
+    Schema &sc = out.emplace_back(Schema::name_only(n.name));
     if (!n.comment.empty()) sc.options.emplace_back("comment", n.comment);
   }
   Listing listing;
   listing.partial = !schemas.complete;
   snap.catalog = std::make_shared<const Catalog>(Catalog::from_schemas(std::move(out), std::move(listing)));
   snap.fetched = std::chrono::system_clock::now();
-  if (options.state != nullptr) *options.state = {};
   return snap;
 }
 
@@ -505,122 +378,60 @@ std::optional<Catalog_details> fetch_mcp_details(const Tool_caller &call,
     if (permanent != nullptr) *permanent = reading.permanent;
     return std::nullopt;
   };
-  bool no_schema_columns = options.state != nullptr && options.state->no_schema_columns;
 
   // Listings first: the server's schemas, then the objects of a schema by
-  // name prefix, all the types asked for in one go.
-  std::map<std::pair<std::string, std::string>, std::set<std::string>> listings;
-  std::vector<Object_key> wanted;
+  // name prefix, every type in one call.
+  std::set<std::pair<std::string, std::string>> listings;  // schema, prefix
+  std::map<std::string, std::vector<Object_key>> by_schema;  // tables and views
+  std::vector<Object_key> routines;
   for (const auto &o : objects) {
-    if (!is_listing(o)) {
-      wanted.push_back(o);
-    } else if (listed_type(o) == "schema") {
-      Listed_names got;
-      if (!reading.list_schemas(o.name, got)) return fail();
-      out.listed.push_back(std::move(got));
+    if (is_listing(o)) {
+      if (listed_type(o) == "schema") {
+        Listed_names got;
+        if (!reading.list_schemas(o.name, got)) return fail();
+        out.listed.push_back(std::move(got));
+      } else {
+        listings.insert({o.schema, o.name});
+      }
+    } else if (o.type == "table" || o.type == "view") {
+      by_schema[o.schema].push_back(o);
     } else {
-      listings[{o.schema, o.name}].insert(std::string(listed_type(o)));
+      routines.push_back(o);
     }
   }
   // A schema the catalog does not know may not be there: refused for good,
   // it has nothing to list or describe, and the rest is read all the same.
-  const auto unknown_schema = [&](const std::string &schema) {
-    return options.catalog == nullptr || options.catalog->find(schema) == nullptr;
-  };
   const auto nothing_there = [&](const std::string &schema) {
-    if (!reading.permanent || !unknown_schema(schema)) return false;
+    if (!reading.permanent || (options.catalog != nullptr && options.catalog->find(schema) != nullptr)) {
+      return false;
+    }
     reading.error.clear();
     reading.permanent = false;
     return true;
   };
-  for (const auto &[at, types] : listings) {
-    if (!reading.list_objects(at.first, types, at.second, out.listed) && !nothing_there(at.first)) {
+  for (const auto &[schema, prefix] : listings) {
+    Listed_names got;
+    if (reading.list_objects(schema, prefix, got)) {
+      out.listed.push_back(std::move(got));
+    } else if (!nothing_there(schema)) {
       return fail();
     }
   }
 
-  // Tables and views by schema, a call per k_schema_columns_page; the rest
-  // one call each.
-  std::map<std::string, std::vector<Object_key>> by_schema;
-  std::vector<Object_key> singles;
-  for (const auto &o : wanted) {
-    if (!no_schema_columns && (o.type == "table" || o.type == "view")) {
-      by_schema[o.schema].push_back(o);
-    } else {
-      singles.push_back(o);
-    }
-  }
-  for (auto &[schema, keys] : by_schema) {
-    if (!no_schema_columns) {
-      Catalog_details got;
-      if (reading.schema_objects(schema, keys, got)) {
-        std::move(got.tables.begin(), got.tables.end(), std::back_inserter(out.tables));
-        std::move(got.views.begin(), got.views.end(), std::back_inserter(out.views));
-        continue;
-      }
-      if (nothing_there(schema)) continue;
-      // Only db.get_schema_columns was called: failing for good, it is not there.
-      if (!reading.permanent) return fail();
-      // No such tool here: one call per object from now on.
-      no_schema_columns = true;
-      if (options.state != nullptr) options.state->no_schema_columns = true;
-      reading.error.clear();
-      reading.permanent = false;
-    }
-    singles.insert(singles.end(), keys.begin(), keys.end());
+  // Tables and views by schema, a call per k_schema_columns_page.
+  for (const auto &[schema, keys] : by_schema) {
+    if (!reading.schema_objects(schema, keys, out) && !nothing_there(schema)) return fail();
   }
 
-  // Without db.get_schema_columns, a table or view the catalog does not
-  // list is looked for by name first: db.get_object_details fails on one
-  // that is not there.
-  if (no_schema_columns) {
-    std::vector<Object_key> found;
-    for (const auto &o : singles) {
-      const Schema *sc = options.catalog != nullptr ? options.catalog->find(o.schema) : nullptr;
-      const bool known = sc != nullptr && (o.type == "table"   ? sc->table(o.name) != nullptr
-                                           : o.type == "view" ? sc->view(o.name) != nullptr
-                                                              : sc->routine(o.name, o.type) != nullptr);
-      if (known || (o.type != "table" && o.type != "view")) {
-        found.push_back(o);
-        continue;
-      }
-      for (const char *type : {"table", "view"}) {
-        Listed_names got;
-        if (!reading.list_objects(o.schema, type, o.name, got)) return fail();
-        for (const auto &n : got.names) {
-          if (iequals(n.name, o.name)) found.push_back({o.schema, n.name, type});
-        }
-        out.listed.push_back(std::move(got));
-      }
-    }
-    singles = std::move(found);
-  }
-
+  // Routines one call each.
   rapidjson::Document d;
-  for (const auto &o : singles) {
+  for (const auto &o : routines) {
     if (!reading.details(o.schema, o.name, o.type.c_str(), &d)) return fail();
-    if (o.type == "table") {
-      Table t;
-      t.name = o.name;
-      if (const Json *basic = member(d, "basic")) {
-        if (const auto comment = nonempty(*basic, "comment")) t.options.emplace_back("comment", *comment);
-      }
-      read_columns(d, &t, nullptr);
-      read_constraints(d, t);
-      read_references(d, o.schema, t, &out);
-      out.tables.emplace_back(o.schema, std::move(t));
-    } else if (o.type == "view") {
-      View v;
-      v.name = o.name;
-      read_columns(d, nullptr, &v);
-      out.views.emplace_back(o.schema, std::move(v));
-    } else {
-      Routine rt;
-      rt.name = o.name;
-      rt.kind = o.type;
-      read_routine(d, rt);
-      out.routines.emplace_back(o.schema, std::move(rt));
-    }
+    Routine rt;
+    rt.name = o.name;
+    rt.kind = o.type;
+    read_routine(d, rt);
+    out.routines.emplace_back(o.schema, std::move(rt));
   }
   return out;
 }

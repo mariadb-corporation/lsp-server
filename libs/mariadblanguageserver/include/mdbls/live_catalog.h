@@ -108,10 +108,6 @@ struct Catalog_details {
   std::vector<std::pair<std::string, Table>> tables;  // schema, table
   std::vector<std::pair<std::string, View>> views;
   std::vector<std::pair<std::string, Routine>> routines;
-  // Foreign keys of other tables that point at a table read: the schema and
-  // table they belong to.  Kept on those tables while they are stubs, so a
-  // table related to one in use is known as related before it is read.
-  std::vector<std::tuple<std::string, std::string, Foreign_key>> incoming;
   std::vector<Listed_names> listed;
 };
 
@@ -187,8 +183,10 @@ class Live_catalog {
 
   // Has what `objects` ask for (see Object_key) read on the catalog's
   // thread and calls `done` there once it is in snapshot(), failed or was
-  // not needed, or the catalog is going away.  False, and `done` is never
-  // called, when there is no detail fetcher or nothing to ask.  What
+  // not needed, or the catalog is going away; at once, on the calling
+  // thread, when the snapshot has it all or it failed already.  False, and
+  // `done` is never called, when there is no detail fetcher or nothing to
+  // ask.  What
   // failed, or what the answer did not give (a truncated listing, a name
   // not there), is not asked for again until the catalog is read again.
   bool request_details(const std::set<Object_key> &objects, std::function<void()> done);
@@ -223,7 +221,8 @@ class Live_catalog {
   // Reads what `wanted` asks for (not failed), into the snapshot.
   void fetch_details(const std::set<Object_key> &wanted);
   // `catalog` with `keys` read again (those still wanted there), the
-  // listings of all names first; the keys read go into m_read.
+  // listings of all names first, then those by prefix, then details; the
+  // keys read go into m_read.
   std::shared_ptr<const Catalog> reread(std::shared_ptr<const Catalog> catalog,
                                         const std::set<Object_key> &keys);
   struct Refresh_scope {
@@ -232,8 +231,10 @@ class Live_catalog {
   };
   // refresh_schemas(), on the catalog's thread.
   void reread_schemas(const Refresh_scope &scope);
-  // The listings use_schema() asks for.  Under m_mutex.
-  void add_use_keys(const std::string &schema, std::set<Object_key> &keys) const;
+  // What of `keys` `catalog` still lacks, read; nullopt (logged as
+  // `what`) when nothing was left to read or the fetcher failed.
+  std::optional<Catalog_details> fetch(const Catalog &catalog, std::set<Object_key> &keys,
+                                       const char *what);
 
   const std::string m_uri;
   std::string m_normalized;

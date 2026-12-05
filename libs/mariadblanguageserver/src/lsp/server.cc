@@ -1141,9 +1141,8 @@ struct Server::Impl {
     o.secrets = secrets;
     if (options.mcp) {
       // Both run on the catalog's thread.
-      auto state = std::make_shared<Mcp_connection_state>();
-      o.fetch = mcp_fetcher(state);
-      o.fetch_details = mcp_detail_fetcher(state);
+      o.fetch = mcp_fetcher();
+      o.fetch_details = mcp_detail_fetcher();
     }
     o.refresh_interval = live_interval;
     o.log = [this](const std::string &line) { log(line); };
@@ -1196,29 +1195,22 @@ struct Server::Impl {
     };
   }
 
-  static Mcp_catalog_options mcp_options(const std::shared_ptr<Mcp_connection_state> &state,
-                                         const std::function<bool()> &cancelled) {
-    Mcp_catalog_options mo;
-    mo.cancelled = cancelled;
-    mo.state = state.get();
-    return mo;
-  }
-
-  Catalog_fetcher mcp_fetcher(std::shared_ptr<Mcp_connection_state> state) {
-    return [this, state](const std::string &uri, std::string *error, bool *permanent,
-                         const std::function<bool()> &cancelled) {
-      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent,
-                               mcp_options(state, cancelled));
+  Catalog_fetcher mcp_fetcher() {
+    return [this](const std::string &uri, std::string *error, bool *permanent,
+                  const std::function<bool()> &cancelled) {
+      Mcp_catalog_options mo;
+      mo.cancelled = cancelled;
+      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent, mo);
     };
   }
 
   // Reads the details of stubs through the client, as mcp_fetcher reads
   // the rest.
-  Detail_fetcher mcp_detail_fetcher(std::shared_ptr<Mcp_connection_state> state) {
-    return [this, state](const std::string &uri, const Catalog *catalog,
-                         const std::vector<Object_key> &objects, std::string *error,
-                         const std::function<bool()> &cancelled) {
-      Mcp_catalog_options mo = mcp_options(state, cancelled);
+  Detail_fetcher mcp_detail_fetcher() {
+    return [this](const std::string &uri, const Catalog *catalog, const std::vector<Object_key> &objects,
+                  std::string *error, const std::function<bool()> &cancelled) {
+      Mcp_catalog_options mo;
+      mo.cancelled = cancelled;
       mo.catalog = catalog;
       bool permanent = false;
       return fetch_mcp_details(mcp_tool_caller(uri, cancelled), objects, error, &permanent, mo);
@@ -1335,14 +1327,19 @@ struct Server::Impl {
     if (Open_document *d = document(params)) {
       const auto sql = string_at(params, {"sql"});
       if (d->live && sql && d->live->fetches_details()) {
-        std::string initial = string_at(params, {"currentSchema"}).value_or(d->schema_hint);
-        if (initial.empty()) {
-          if (const auto snap = d->live->snapshot()) initial = snap->server.current_schema;
-        }
+        std::string initial = string_at(params, {"currentSchema"}).value_or("");
+        if (initial.empty()) initial = live_schema(*d);
+        // Before the requests after it, which should see what the run changed.
         request_pool->submit(k_priority_request,
                              [this, lc = d->live, sql = *sql, initial = std::move(initial),
                               o = d->doc.options()](Parser_cache &cache) {
                                const auto changes = catalog_changes(sql, o, initial, cache);
+                               if (changes.unknown) {
+                                 // A routine, a prepared statement, a file or a
+                                 // block ran: anything may have changed.
+                                 log("refresh " + lc->normalized_uri() + ": a reading");
+                                 return lc->refresh();
+                               }
                                log("refresh " + lc->normalized_uri() + ": " +
                                    std::to_string(changes.schemas.size()) + " schemas" +
                                    (changes.schema_list ? ", the schema list" : ""));
@@ -1974,12 +1971,15 @@ struct Server::Impl {
   // The schema the document works in, listed up front on a connection read
   // in part: the client's, else the connection's DATABASE().
   static void use_live_schema(const Open_document &d) {
-    if (!d.live) return;
-    std::string schema = d.schema_hint;
-    if (schema.empty()) {
-      if (const auto snap = d.live->snapshot()) schema = snap->server.current_schema;
-    }
-    d.live->use_schema(schema);
+    if (d.live) d.live->use_schema(live_schema(d));
+  }
+
+  // The schema a document with a connection works in: the client's, else
+  // the connection's DATABASE().
+  static std::string live_schema(const Open_document &d) {
+    if (!d.schema_hint.empty()) return d.schema_hint;
+    const auto snap = d.live->snapshot();
+    return snap ? snap->server.current_schema : std::string();
   }
 
   // Keeps include_texts to the open documents that open documents include,

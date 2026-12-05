@@ -105,8 +105,6 @@ using Row = std::vector<std::optional<std::string>>;
 
 std::string str(const Row &r, size_t i) { return i < r.size() && r[i] ? *r[i] : std::string(); }
 
-constexpr const char *k_not_performance = " <> 'performance_schema'";
-
 }  // namespace
 
 std::optional<Live_snapshot> fetch_live_catalog(const Connection_uri &uri, std::string password,
@@ -193,17 +191,15 @@ std::optional<Live_snapshot> fetch_live_catalog(const Connection_uri &uri, std::
     if (!s.query(sql.c_str(), row)) throw std::runtime_error(s.error());
   };
   try {
-    run(std::string("SELECT SCHEMA_NAME, DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME "
-                    "FROM information_schema.SCHEMATA WHERE SCHEMA_NAME") +
-            k_not_performance + " ORDER BY SCHEMA_NAME",
+    run("SELECT SCHEMA_NAME, DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME "
+        "FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME",
         [&](const Row &r) {
           Schema &sc = b.schema(str(r, 0));
           if (r[1]) sc.options.emplace_back("charset", *r[1]);
           if (r[2]) sc.options.emplace_back("collation", *r[2]);
         });
-    run(std::string("SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_COMMENT "
-                    "FROM information_schema.TABLES WHERE TABLE_SCHEMA") +
-            k_not_performance + " ORDER BY TABLE_SCHEMA, TABLE_NAME",
+    run("SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_COMMENT "
+        "FROM information_schema.TABLES ORDER BY TABLE_SCHEMA, TABLE_NAME",
         [&](const Row &r) {
           const std::string sname = str(r, 0), name = str(r, 1), type = str(r, 2);
           Schema &sc = b.schema(sname);
@@ -225,10 +221,9 @@ std::optional<Live_snapshot> fetch_live_catalog(const Connection_uri &uri, std::
             sc.tables.push_back(std::move(t));
           }
         });
-    run(std::string("SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, "
-                    "COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT, COLLATION_NAME, GENERATION_EXPRESSION "
-                    "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA") +
-            k_not_performance + " ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
+    run("SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, "
+        "COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT, COLLATION_NAME, GENERATION_EXPRESSION "
+        "FROM information_schema.COLUMNS ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
         [&](const Row &r) {
           const std::string sname = str(r, 0), tname = str(r, 1);
           if (Table *t = b.table(sname, tname)) {
@@ -248,9 +243,9 @@ std::optional<Live_snapshot> fetch_live_catalog(const Connection_uri &uri, std::
             v->columns.push_back(str(r, 2));
           }
         });
-    run(std::string("SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, INDEX_TYPE, "
-                    "COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA") +
-            k_not_performance + " ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
+    run("SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, NON_UNIQUE, INDEX_TYPE, "
+        "COLUMN_NAME FROM information_schema.STATISTICS "
+        "ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX",
         [&](const Row &r) {
           Table *t = b.table(str(r, 0), str(r, 1));
           if (t == nullptr) return;
@@ -408,6 +403,12 @@ void drop_unlisted(Schema &s, const std::string &type, const std::string &prefix
   std::erase_if(s.sequences, [&](const Sequence &x) { return gone("sequence", x.name); });
 }
 
+// The listings Live_catalog::use_schema() asks for.
+void add_use_keys(const std::string &schema, std::set<Object_key> &keys) {
+  keys.insert(listing_key(schema, "table", ""));
+  keys.insert(listing_key(schema, "view", ""));
+}
+
 }  // namespace
 
 std::shared_ptr<const Catalog> apply_details(const Catalog &catalog,
@@ -423,25 +424,22 @@ std::shared_ptr<const Catalog> apply_details(const Catalog &catalog,
   };
   auto schema_or_new = [&](const std::string &name) -> Schema & {
     if (Schema *s = schema(name)) return *s;
-    Schema &s = schemas.emplace_back();
-    s.name = name;
-    s.declared = true;
     // Only what was read of it is known.
-    s.listing.partial = true;
-    return s;
+    return schemas.emplace_back(Schema::name_only(name));
   };
   for (const auto &l : details.listed) {
     if (l.type == "schema") {
+      std::set<std::string, Iless> known, listed;
+      for (const auto &s : schemas) known.insert(s.name);
       for (const auto &n : l.names) {
-        if (schema(n.name) != nullptr) continue;
-        Schema &s = schema_or_new(n.name);
+        listed.insert(n.name);
+        if (!known.insert(n.name).second) continue;
+        Schema &s = schemas.emplace_back(Schema::name_only(n.name));
         if (!n.comment.empty()) s.options.emplace_back("comment", n.comment);
       }
       if (l.complete) {
         std::erase_if(schemas, [&](const Schema &s) {
-          return istarts_with(s.name, l.prefix) &&
-                 std::none_of(l.names.begin(), l.names.end(),
-                              [&](const Listed_names::Name &n) { return iequals(n.name, s.name); });
+          return istarts_with(s.name, l.prefix) && listed.count(s.name) == 0;
         });
         schema_listing.add("schema", l.prefix);
       }
@@ -450,13 +448,15 @@ std::shared_ptr<const Catalog> apply_details(const Catalog &catalog,
     // A schema not known gets objects only when it has some.
     if (schema(l.schema) == nullptr && l.names.empty()) continue;
     Schema &s = schema_or_new(l.schema);
-    for (const auto &n : l.names) add_listed(s, n);
     if (l.complete) {
+      // Before the names come in: a table that is a view now makes room
+      // for it.
       std::set<std::string> names;
       for (const auto &n : l.names) names.insert(n.type + " " + lower(n.name));
       drop_unlisted(s, l.type, l.prefix, names);
       s.listing.add(l.type, l.prefix);
     }
+    for (const auto &n : l.names) add_listed(s, n);
   }
   for (const auto &[sname, table] : details.tables) {
     Schema &s = schema_or_new(sname);
@@ -489,16 +489,6 @@ std::shared_ptr<const Catalog> apply_details(const Catalog &catalog,
       }
     }
   }
-  // A table read in full lists its own foreign keys already.
-  for (const auto &[sname, tname, fk] : details.incoming) {
-    Schema *s = schema(sname);
-    Table *t = s != nullptr ? s->table(tname) : nullptr;
-    if (t == nullptr || !t->stub) continue;
-    const bool known = std::any_of(t->foreign_keys.begin(), t->foreign_keys.end(), [&](const Foreign_key &k) {
-      return k.name == fk.name && k.columns == fk.columns;
-    });
-    if (!known) t->foreign_keys.push_back(fk);
-  }
   return std::make_shared<const Catalog>(Catalog::from_schemas(std::move(schemas), std::move(schema_listing)));
 }
 
@@ -514,7 +504,7 @@ bool still_wanted(const Catalog &catalog, const Object_key &o) {
     if (const Table *t = sc->table(o.name)) return t->stub;
     if (const View *v = sc->view(o.name)) return v->stub;
     // Not there: looked for until a listing says it is not.
-    return !sc->listing.covers("table", o.name) || !sc->listing.covers("view", o.name);
+    return !sc->listing.covers_relation(o.name);
   }
   const Routine *r = sc->routine(o.name, o.type);
   return r != nullptr && r->stub;
@@ -544,12 +534,25 @@ Live_catalog::~Live_catalog() {
 
 bool Live_catalog::request_details(const std::set<Object_key> &objects, std::function<void()> done) {
   if (!m_options.fetch_details || objects.empty()) return false;
+  bool queued = false;
   {
     std::lock_guard lock(m_mutex);
     if (m_stop) return false;
-    m_detail_requests.push_back({std::vector<Object_key>(objects.begin(), objects.end()), std::move(done)});
+    // What failed already, or what the snapshot has, does not wait behind
+    // the catalog's thread.  Before the first reading all of it waits.
+    const Catalog *catalog = m_snapshot ? m_snapshot->catalog.get() : nullptr;
+    std::vector<Object_key> ask;
+    for (const auto &o : objects) {
+      if (m_details_failed.count(o) == 0 && (catalog == nullptr || still_wanted(*catalog, o))) ask.push_back(o);
+    }
+    queued = !ask.empty();
+    if (queued) m_detail_requests.push_back({std::move(ask), std::move(done)});
   }
-  m_cv.notify_all();
+  if (queued) {
+    m_cv.notify_all();
+  } else {
+    done();
+  }
   return true;
 }
 
@@ -571,11 +574,6 @@ void Live_catalog::use_schema(const std::string &schema) {
   request_details(keys, [] {});
 }
 
-void Live_catalog::add_use_keys(const std::string &schema, std::set<Object_key> &keys) const {
-  keys.insert(listing_key(schema, "table", ""));
-  keys.insert(listing_key(schema, "view", ""));
-}
-
 void Live_catalog::read_details(std::vector<Detail_request> requests) {
   // Each object once, and only those that did not fail.
   std::set<Object_key> wanted;
@@ -591,23 +589,29 @@ void Live_catalog::read_details(std::vector<Detail_request> requests) {
   for (auto &r : requests) r.done();
 }
 
+std::optional<Catalog_details> Live_catalog::fetch(const Catalog &catalog, std::set<Object_key> &keys,
+                                                   const char *what) {
+  std::erase_if(keys, [&](const Object_key &o) { return !still_wanted(catalog, o); });
+  if (keys.empty()) return std::nullopt;
+  std::string error;
+  auto details = m_options.fetch_details(m_uri, &catalog, std::vector<Object_key>(keys.begin(), keys.end()),
+                                         &error, [this] {
+                                           std::lock_guard lock(m_mutex);
+                                           return m_stop;
+                                         });
+  if (!details && m_options.log) m_options.log("live catalog " + m_normalized + ": " + what + ": " + error);
+  return details;
+}
+
 void Live_catalog::fetch_details(const std::set<Object_key> &asked) {
   // Only what the snapshot still lacks; nothing before the first reading
   // (the schemas in use are listed with it).
   std::set<Object_key> wanted = asked;
   const auto snap = snapshot();
-  const Catalog *catalog = snap ? snap->catalog.get() : nullptr;
-  if (catalog == nullptr) return;
-  std::erase_if(wanted, [&](const Object_key &o) { return !still_wanted(*catalog, o); });
-  if (wanted.empty()) return;
-  std::string error;
-  const auto details = m_options.fetch_details(
-      m_uri, catalog, std::vector<Object_key>(wanted.begin(), wanted.end()), &error, [this] {
-        std::lock_guard lock(m_mutex);
-        return m_stop;
-      });
+  if (!snap || !snap->catalog) return;
+  const auto details = fetch(*snap->catalog, wanted, "details");
   if (!details) {
-    if (m_options.log) m_options.log("live catalog " + m_normalized + ": details: " + error);
+    if (wanted.empty()) return;
     std::lock_guard lock(m_mutex);
     m_details_failed.insert(wanted.begin(), wanted.end());
     return;
@@ -643,27 +647,16 @@ void Live_catalog::fetch_details(const std::set<Object_key> &asked) {
 
 std::shared_ptr<const Catalog> Live_catalog::reread(std::shared_ptr<const Catalog> catalog,
                                                     const std::set<Object_key> &keys) {
-  // Listings of all names first: what they list decides what else is
-  // still wanted (a listing by prefix, a table by name).
-  std::set<Object_key> first, then;
-  for (const auto &k : keys) (is_listing(k) && k.name.empty() ? first : then).insert(k);
-  for (const auto *stage : {&first, &then}) {
-    std::set<Object_key> wanted;
-    for (const auto &k : *stage) {
-      if (still_wanted(*catalog, k)) wanted.insert(k);
-    }
-    if (wanted.empty()) continue;
-    std::string error;
-    const auto details = m_options.fetch_details(
-        m_uri, catalog.get(), std::vector<Object_key>(wanted.begin(), wanted.end()), &error, [this] {
-          std::lock_guard lock(m_mutex);
-          return m_stop;
-        });
-    if (!details) {
-      // Asked for again when a request wants it.
-      if (m_options.log) m_options.log("live catalog " + m_normalized + ": reading again: " + error);
-      continue;
-    }
+  // Listings of all names first, then those by prefix: what they list
+  // decides what else is still wanted (a listing by prefix, a table by
+  // name, the details of a routine a listing brings back as a stub).
+  std::set<Object_key> first, then, last;
+  for (const auto &k : keys) (!is_listing(k) ? last : k.name.empty() ? first : then).insert(k);
+  for (auto *stage : {&first, &then, &last}) {
+    std::set<Object_key> &wanted = *stage;
+    // Failed: asked for again when a request wants it.
+    const auto details = fetch(*catalog, wanted, "reading again");
+    if (!details) continue;
     catalog = apply_details(*catalog, *details);
     std::lock_guard lock(m_mutex);
     for (const auto &k : wanted) {
@@ -716,11 +709,9 @@ void Live_catalog::reread_schemas(const Refresh_scope &scope) {
   std::vector<Schema> schemas = base->catalog->schemas();
   for (auto &s : schemas) {
     if (!in_scope(s.name)) continue;
-    Schema reset;
-    reset.name = s.name;
+    Schema reset = Schema::name_only(s.name);
     reset.declared = s.declared;
-    reset.options = s.options;
-    reset.listing.partial = true;
+    reset.options = std::move(s.options);
     s = std::move(reset);
   }
   Listing listing = base->catalog->schema_listing();
@@ -801,7 +792,8 @@ void Live_catalog::run() {
     {
       std::unique_lock lock(m_mutex);
       for (;;) {
-        // Also while requests or the fill keep the loop from waiting.
+        // Also while requests or a scope to read again keep the loop from
+        // waiting.
         if (m_reschedule) {
           m_reschedule = false;
           // After a failure the retry keeps its back-off.

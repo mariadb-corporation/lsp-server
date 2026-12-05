@@ -332,6 +332,14 @@ void Listing::add(std::string type, std::string prefix) {
   parts.push_back({std::move(type), std::move(prefix)});
 }
 
+Schema Schema::name_only(std::string name) {
+  Schema s;
+  s.name = std::move(name);
+  s.declared = true;
+  s.listing.partial = true;
+  return s;
+}
+
 bool Schema::empty() const {
   return tables.empty() && views.empty() && routines.empty() && triggers.empty() &&
          events.empty() && sequences.empty();
@@ -465,33 +473,9 @@ std::vector<std::string> catalog_missing_grammar_symbols() {
 }
 
 bool may_change_catalog(std::string_view s) {
-  size_t i = 0;
-  for (;;) {
-    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-    if (s.substr(i, 3) == "/*!" || s.substr(i, 4) == "/*M!") {
-      i += s[i + 2] == 'M' ? 4 : 3;
-      while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
-      continue;
-    }
-    if (s.substr(i, 2) == "/*") {
-      const auto e = s.find("*/", i + 2);
-      if (e == std::string_view::npos) return false;
-      i = e + 2;
-      continue;
-    }
-    if (s.substr(i, 1) == "#" || (s.substr(i, 2) == "--")) {
-      const auto e = s.find('\n', i);
-      if (e == std::string_view::npos) return false;
-      i = e + 1;
-      continue;
-    }
-    break;
-  }
-  size_t j = i;
-  while (j < s.size() && std::isalpha(static_cast<unsigned char>(s[j]))) ++j;
-  const auto w = s.substr(i, j - i);
-  return iequals(w, "CREATE") || iequals(w, "ALTER") || iequals(w, "DROP") ||
-         iequals(w, "RENAME") || iequals(w, "USE");
+  const auto w = statement_head_words(s, 1);
+  if (w.empty()) return false;
+  return w[0] == "CREATE" || w[0] == "ALTER" || w[0] == "DROP" || w[0] == "RENAME" || w[0] == "USE";
 }
 
 // --- the fold -------------------------------------------------------------

@@ -21,6 +21,7 @@
 #include <cctype>
 #include <cstring>
 #include <optional>
+#include <set>
 
 #include "mdbls/completion.h"
 #include "mdbls/syntax_tree.h"
@@ -443,19 +444,16 @@ std::vector<std::string> schemas_in_use(std::string_view text, const Statement_i
 
 namespace {
 
-// The first `n` words of a statement's text, upper-cased.
-std::vector<std::string> leading_words(std::string_view s, size_t n) {
-  std::vector<std::string> out;
-  size_t i = 0;
-  while (out.size() < n) {
-    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-    size_t j = i;
-    while (j < s.size() && std::isalpha(static_cast<unsigned char>(s[j]))) ++j;
-    if (j == i) break;
-    out.push_back(upper(s.substr(i, j - i)));
-    i = j;
-  }
-  return out;
+// Whether a statement, whose first words are `w`, runs statements its
+// text does not show at its head: a routine, a prepared statement, a
+// file, or the body of a compound statement.
+bool runs_other_statements(std::string_view text, const std::vector<std::string> &w) {
+  if (w.empty()) return trim(text).starts_with("\\.");  // SOURCE's short form
+  static constexpr std::string_view k_heads[] = {"CALL", "EXECUTE", "PREPARE", "SOURCE", "DECLARE", "IF",
+                                                 "CASE", "LOOP",    "REPEAT",  "WHILE",  "FOR"};
+  if (std::find(std::begin(k_heads), std::end(k_heads), w[0]) != std::end(k_heads)) return true;
+  // BEGIN and BEGIN WORK start a transaction; any other BEGIN a block.
+  return w[0] == "BEGIN" && w.size() > 1 && w[1] != "WORK";
 }
 
 }  // namespace
@@ -466,18 +464,18 @@ Catalog_changes catalog_changes(std::string_view sql, const Index_options &optio
   const auto index = Statement_index::build(sql, options);
   const auto &st = index.statements();
   const auto in_use = schemas_in_use(sql, index, initial);
+  std::set<std::string, Iless> seen;
   const auto add = [&](const std::string &schema) {
-    if (schema.empty()) return;
-    if (std::none_of(out.schemas.begin(), out.schemas.end(),
-                     [&](const std::string &s) { return iequals(s, schema); })) {
-      out.schemas.push_back(schema);
-    }
+    if (!schema.empty() && seen.insert(schema).second) out.schemas.push_back(schema);
   };
   for (size_t i = 0; i < st.size(); ++i) {
     if (st[i].kind != Statement_kind::sql) continue;
     const std::string_view text = index.text_of(sql, st[i]);
-    if (!may_change_catalog(text) || starts_with_word(text, "USE")) continue;
-    auto w = leading_words(text, 4);
+    auto w = statement_head_words(text, 4);
+    if (runs_other_statements(text, w)) out.unknown = true;
+    if (!may_change_catalog(text)) continue;
+    // USE past comments too, as may_change_catalog() sees it.
+    if (!w.empty() && w[0] == "USE") continue;
     if (w.size() >= 3 && w[1] == "OR" && w[2] == "REPLACE") w.erase(w.begin() + 1, w.begin() + 3);
     if (w.size() >= 2 && (w[0] == "CREATE" || w[0] == "DROP") && (w[1] == "SCHEMA" || w[1] == "DATABASE")) {
       out.schema_list = true;

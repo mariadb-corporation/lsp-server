@@ -110,9 +110,11 @@ class Catalog_view {
   // `prefix` from each layer that has not listed them.
   void want_listing(std::string_view schema, std::initializer_list<const char *> types,
                     std::string_view prefix) const;
-  // The schema `schema` ("" = current) means in `layer`, when that layer
-  // may hold it without having listed it: its name, else "".
-  std::string unlisted_schema(const Catalog_layer &layer, std::string_view schema) const;
+  // `f(name, schema)` for each layer that may hold the schema `schema` (""
+  // = current) means without having listed all of it: its name there, and
+  // the layer's Schema, null when the layer has not listed it at all.
+  void for_each_unlisted(std::string_view schema,
+                         const std::function<void(const std::string &, const Schema *)> &f) const;
 
   std::vector<Catalog_layer> m_layers;
   std::string m_current;

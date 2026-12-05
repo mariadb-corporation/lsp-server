@@ -53,6 +53,8 @@ const char *const k_sale_object =
             {"name":"qty","datatype":"int(11)","not_null":0,"is_primary":0,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":"1"}],
           "keys":[{"name":"PRIMARY","type":"PRIMARY KEY","columns":["id"]}],
           "foreign_keys":[{"name":"sale_ibfk_1","columns":["item_id"],"referenced_schema":"store","referenced_table":"item","referenced_columns":["id"]}]})json";
+const char *const k_cheap_object =
+    R"json({"name":"cheap","type":"view","columns":[{"name":"id","datatype":"int(11)"},{"name":"label","datatype":"varchar(40)"}]})json";
 
 std::string schema_columns(std::initializer_list<const char *> objects) {
   std::string out = R"json({"schema":"store","objects":[)json";
@@ -79,40 +81,8 @@ const std::map<std::string, std::string> k_answers = {
          {"name":"item_seq","type":"sequence","datatype":"bigint(20)"},{"name":"nightly","type":"event"},
          {"name":"price_of","type":"function"},{"name":"restock","type":"procedure"},
          {"name":"sale","type":"table","comment":""},{"name":"sale_bi","type":"trigger"}])json"},
-    {"db.list_objects store table limit=1001", R"json([{"name":"item","comment":"for sale"},{"name":"sale","comment":""}])json"},
-    {"db.list_objects store view limit=1001", R"json([{"name":"cheap","comment":"VIEW"}])json"},
-    {"db.list_objects store procedure limit=1001", R"json([{"name":"restock"}])json"},
-    {"db.list_objects store function limit=1001", R"json([{"name":"price_of"}])json"},
     {"db.list_objects store all limit=1001 prefix=it",
      R"json([{"name":"item","type":"table","comment":"for sale"},{"name":"item_seq","type":"sequence"}])json"},
-    {"db.get_object_details store item table",
-     R"json({"basic":{"schema":"store","name":"item","type":"table","comment":"for sale"},
-         "columns":[
-           {"name":"id","datatype":"int(11)","not_null":1,"is_primary":1,"is_unique":0,"is_generated":0,"id_generation":"auto_inc","comment":"","column_default":null,"charset":null,"collation":null},
-           {"name":"label","datatype":"varchar(40)","not_null":1,"is_primary":0,"is_unique":1,"is_generated":0,"id_generation":null,"comment":"shown to buyers","column_default":"'none'","charset":"utf8mb4","collation":"utf8mb4_uca1400_ai_ci"},
-           {"name":"price","datatype":"decimal(10,2)","not_null":0,"is_primary":0,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":null,"charset":null,"collation":null}],
-         "constraints":[
-           {"constraint_name":"PRIMARY","constraint_type":"PRIMARY KEY","column_name":"id"},
-           {"constraint_name":"label","constraint_type":"UNIQUE","column_name":"label"}],
-         "references":[
-           {"position":1001,"name":"sale","ref_column_names":"item_id",
-            "reference_mapping":{"kind":"1:n","constraint":"store.sale_ibfk_1","to_many":true,"referenced_schema":"store","referenced_table":"sale","column_mapping":[{"base":"id","ref":"item_id"}]},
-            "table_schema":"store","table_name":"item"}]})json"},
-    {"db.get_object_details store sale table",
-     R"json({"basic":{"schema":"store","name":"sale","type":"table","comment":null},
-         "columns":[
-           {"name":"id","datatype":"int(11)","not_null":true,"is_primary":1,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":null},
-           {"name":"item_id","datatype":"int(11)","not_null":0,"is_primary":0,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":null},
-           {"name":"qty","datatype":"int(11)","not_null":0,"is_primary":0,"is_unique":0,"is_generated":0,"id_generation":null,"comment":"","column_default":"1"}],
-         "constraints":[
-           {"constraint_name":"PRIMARY","constraint_type":"PRIMARY KEY","column_name":"id"},
-           {"constraint_name":"sale_ibfk_1","constraint_type":"FOREIGN KEY","column_name":"item_id"}],
-         "references":[
-           {"position":102,"name":"item","ref_column_names":"item_id",
-            "reference_mapping":"{\"kind\":\"n:1\",\"constraint\":\"store.sale_ibfk_1\",\"to_many\":false,\"referenced_schema\":\"store\",\"referenced_table\":\"item\",\"column_mapping\":[{\"base\":\"item_id\",\"ref\":\"id\"}]}",
-            "table_schema":"store","table_name":"sale"}]})json"},
-    {"db.get_object_details store cheap view",
-     R"json({"basic":{"schema":"store","name":"cheap","type":"view"},"columns":[{"name":"id","datatype":"int(11)"},{"name":"label","datatype":"varchar(40)"}]})json"},
     {"db.get_object_details store restock procedure",
      R"json({"basic":{"schema":"store","name":"restock","type":"procedure"},
          "parameters":[{"name":"n","mode":"IN","datatype":"int(11)","parameter_default":null},{"name":"done","mode":"OUT","datatype":"int(11)","parameter_default":null}],
@@ -125,6 +95,7 @@ const std::map<std::string, std::string> k_answers = {
     {"db.get_schema_columns store names=item,sale", schema_columns({k_item_object, k_sale_object})},
     {"db.get_schema_columns store names=sale", schema_columns({k_sale_object})},
     {"db.get_schema_columns store names=gone", schema_columns({})},
+    {"db.get_schema_columns store names=cheap", schema_columns({k_cheap_object})},
 };
 
 // A caller answering from the table, noting each call.
@@ -132,8 +103,6 @@ struct Fake_server {
   std::vector<std::string> calls;
   std::string fail_on;  // a call key that fails
   bool permanent = false;
-  bool schema_columns = true;  // false: refused for good, as without the tool
-  bool all_types = true;       // false: object_type "all" refused, as by an older plugin
   std::map<std::string, std::string> extra;  // answers besides k_answers
 
   Tool_caller caller() {
@@ -154,15 +123,8 @@ struct Fake_server {
         }
       }
       if (args.HasMember("limit")) key += " limit=" + std::to_string(args["limit"].GetUint64());
-      if (args.HasMember("offset")) key += " offset=" + std::to_string(args["offset"].GetUint64());
       if (args.HasMember("name_prefix")) key += std::string(" prefix=") + args["name_prefix"].GetString();
       calls.push_back(key);
-      if (tool == "db.get_schema_columns" && !schema_columns) {
-        return Tool_failure{"the extension does not serve db.get_schema_columns", true};
-      }
-      if (!all_types && args.HasMember("object_type") && std::string_view(args["object_type"].GetString()) == "all") {
-        return Tool_failure{"'all' is not a supported object type", true};
-      }
       if (const auto it = extra.find(key); it != extra.end()) {
         out->Parse(it->second.c_str());
         return std::nullopt;
@@ -228,6 +190,8 @@ TEST(Mcp_catalog, a_reading_reads_the_schema_names_only) {
   const auto &catalog = *snap->catalog;
   EXPECT_FALSE(catalog.schema_listing().partial);
   ASSERT_EQ(catalog.schemas().size(), 3u);
+  // System schemas too, performance_schema included, as the direct reader.
+  EXPECT_NE(catalog.find("performance_schema"), nullptr);
   for (const auto &s : catalog.schemas()) {
     EXPECT_TRUE(s.empty()) << s.name;
     EXPECT_TRUE(s.listing.partial) << s.name;
@@ -262,13 +226,10 @@ TEST(Mcp_catalog, more_schemas_than_a_page_leave_the_schema_list_partial) {
 
 TEST(Mcp_catalog, the_types_wanted_of_a_schema_are_listed_in_one_call) {
   Fake_server server;
-  mdbls::Mcp_connection_state state;
   Mcp_catalog_options options;
-  options.state = &state;
   auto catalog = reading(server, options);
   catalog = read(server, options, catalog, {listing_key("store", "table", ""), listing_key("store", "view", "")});
   EXPECT_EQ(server.calls, std::vector<std::string>{"db.list_objects store all limit=1001"});
-  EXPECT_FALSE(state.no_all_types);
   const auto *store = catalog->find("store");
   // Every type came, as stubs.
   ASSERT_NE(store->table("item"), nullptr);
@@ -286,89 +247,6 @@ TEST(Mcp_catalog, the_types_wanted_of_a_schema_are_listed_in_one_call) {
   EXPECT_FALSE(mdbls::still_wanted(*catalog, {"store", "gone", "table"}));
   // The other schemas stay as they were.
   EXPECT_TRUE(catalog->find("information_schema")->empty());
-}
-
-TEST(Mcp_catalog, without_all_types_a_call_per_type_wanted) {
-  Fake_server server;
-  server.all_types = false;
-  mdbls::Mcp_connection_state state;
-  Mcp_catalog_options options;
-  options.state = &state;
-  auto catalog = reading(server, options);
-  catalog = read(server, options, catalog, {listing_key("store", "table", ""), listing_key("store", "view", "")});
-  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.list_objects store all limit=1001",
-                                                    "db.list_objects store table limit=1001",
-                                                    "db.list_objects store view limit=1001"}));
-  EXPECT_TRUE(state.no_all_types);
-  const auto *store = catalog->find("store");
-  EXPECT_EQ(store->tables.size(), 2u);
-  EXPECT_EQ(store->views.size(), 1u);
-  EXPECT_TRUE(store->routines.empty());
-  EXPECT_TRUE(store->triggers.empty());
-  EXPECT_TRUE(store->listing.covers("table", "x"));
-  EXPECT_FALSE(store->listing.covers("procedure", "x"));
-
-  // Known now: straight to the types.
-  server.calls.clear();
-  catalog = read(server, options, catalog,
-                 {listing_key("store", "procedure", ""), listing_key("store", "function", "")});
-  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.list_objects store function limit=1001",
-                                                    "db.list_objects store procedure limit=1001"}));
-  EXPECT_EQ(catalog->find("store")->routines.size(), 2u);
-}
-
-TEST(Mcp_catalog, rows_without_a_type_mean_no_all_types) {
-  Fake_server server;
-  // An older tool listing tables whatever the type.
-  server.extra["db.list_objects store all limit=1001"] = R"json([{"name":"item","comment":""}])json";
-  mdbls::Mcp_connection_state state;
-  Mcp_catalog_options options;
-  options.state = &state;
-  auto catalog = reading(server, options);
-  catalog = read(server, options, catalog, {listing_key("store", "view", "")});
-  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.list_objects store all limit=1001",
-                                                    "db.list_objects store view limit=1001"}));
-  EXPECT_TRUE(state.no_all_types);
-  EXPECT_TRUE(catalog->find("store")->tables.empty());
-  EXPECT_EQ(catalog->find("store")->views.size(), 1u);
-}
-
-TEST(Mcp_catalog, a_schema_refused_with_all_is_no_fallback) {
-  Fake_server server;
-  server.all_types = false;
-  server.fail_on = "db.list_objects store table limit=1001";
-  server.permanent = true;
-  mdbls::Mcp_connection_state state;
-  Mcp_catalog_options options;
-  options.state = &state;
-  auto catalog = reading(server, options);
-  options.catalog = catalog.get();
-  std::string error;
-  bool permanent = false;
-  EXPECT_FALSE(mdbls::fetch_mcp_details(server.caller(), {listing_key("store", "table", "")}, &error,
-                                        &permanent, options));
-  EXPECT_EQ(error, "db.list_objects: 'all' is not a supported object type");
-  EXPECT_TRUE(permanent);
-  EXPECT_FALSE(state.no_all_types);
-}
-
-TEST(Mcp_catalog, a_failure_that_may_pass_after_a_refusal_of_all_stands) {
-  Fake_server server;
-  server.all_types = false;
-  server.fail_on = "db.list_objects store table limit=1001";
-  server.permanent = false;  // a lost connection
-  mdbls::Mcp_connection_state state;
-  Mcp_catalog_options options;
-  options.state = &state;
-  auto catalog = reading(server, options);
-  options.catalog = catalog.get();
-  std::string error;
-  bool permanent = true;
-  EXPECT_FALSE(mdbls::fetch_mcp_details(server.caller(), {listing_key("store", "table", "")}, &error,
-                                        &permanent, options));
-  EXPECT_EQ(error, "db.list_objects: no such thing");
-  EXPECT_FALSE(permanent);
-  EXPECT_FALSE(state.no_all_types);  // asked again next time
 }
 
 TEST(Mcp_catalog, a_listing_by_prefix_covers_that_prefix) {
@@ -419,56 +297,11 @@ TEST(Mcp_catalog, a_complete_listing_drops_what_is_gone) {
 
 TEST(Mcp_catalog, tables_and_views_are_read_by_name_listed_or_not) {
   Fake_server server;
-  mdbls::Mcp_connection_state state;
   Mcp_catalog_options options;
-  options.state = &state;
   auto catalog = reading(server, options);
   // Not listed: read by name, with no listing first.
   catalog = read(server, options, catalog, {{"store", "item", "table"}, {"store", "sale", "table"}});
   EXPECT_EQ(server.calls, std::vector<std::string>{"db.get_schema_columns store names=item,sale"});
-  const auto *store = catalog->find("store");
-  const auto *item = store->table("item");
-  ASSERT_NE(item, nullptr);
-  EXPECT_FALSE(item->stub);
-  ASSERT_EQ(item->columns.size(), 3u);
-  EXPECT_TRUE(item->columns[0].auto_increment);
-  EXPECT_EQ(item->columns[1].collation, "utf8mb4_uca1400_ai_ci");
-  EXPECT_EQ(item->options, (std::vector<std::pair<std::string, std::string>>{{"comment", "for sale"}}));
-  ASSERT_EQ(item->indexes.size(), 2u);
-  EXPECT_EQ(item->indexes[0].kind, "primary");
-  EXPECT_EQ(item->indexes[1].name, "label");
-  const auto *sale = store->table("sale");
-  ASSERT_EQ(sale->foreign_keys.size(), 1u);
-  EXPECT_EQ(sale->foreign_keys[0].ref_table, "item");
-  EXPECT_EQ(sale->foreign_keys[0].ref_columns, std::vector<std::string>{"id"});
-  // Nothing else was read.
-  EXPECT_EQ(store->tables.size(), 2u);
-  EXPECT_TRUE(store->views.empty());
-  EXPECT_TRUE(store->listing.partial);
-
-  // A name not there is just not described, and stays wanted for the
-  // live catalog to note.
-  server.calls.clear();
-  catalog = read(server, options, catalog, {{"store", "gone", "table"}});
-  EXPECT_EQ(server.calls, std::vector<std::string>{"db.get_schema_columns store names=gone"});
-  EXPECT_TRUE(mdbls::still_wanted(*catalog, {"store", "gone", "table"}));
-}
-
-TEST(Mcp_catalog, without_schema_columns_details_take_a_call_each) {
-  Fake_server server;
-  server.schema_columns = false;
-  mdbls::Mcp_connection_state state;
-  Mcp_catalog_options options;
-  options.state = &state;
-  auto catalog = reading(server, options);
-  catalog = read(server, options, catalog, {listing_key("store", "table", "")});
-  server.calls.clear();
-
-  // item only: sale is known to point at it before sale is read.
-  catalog = read(server, options, catalog, {{"store", "item", "table"}});
-  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.get_schema_columns store names=item",
-                                                    "db.get_object_details store item table"}));
-  EXPECT_TRUE(state.no_schema_columns);
   const auto *store = catalog->find("store");
   const auto *item = store->table("item");
   ASSERT_NE(item, nullptr);
@@ -483,41 +316,48 @@ TEST(Mcp_catalog, without_schema_columns_details_take_a_call_each) {
   EXPECT_EQ(item->columns[1].default_value, "'none'");
   EXPECT_EQ(item->columns[1].collation, "utf8mb4_uca1400_ai_ci");
   EXPECT_TRUE(item->columns[2].nullable);
+  EXPECT_EQ(item->options, (std::vector<std::pair<std::string, std::string>>{{"comment", "for sale"}}));
   ASSERT_EQ(item->indexes.size(), 2u);
   EXPECT_EQ(item->indexes[0].kind, "primary");
-  EXPECT_EQ(item->indexes[0].columns(), std::vector<std::string>{"id"});
-  EXPECT_EQ(item->indexes[1].kind, "unique");
-  EXPECT_EQ(item->options, (std::vector<std::pair<std::string, std::string>>{{"comment", "for sale"}}));
-  EXPECT_TRUE(item->foreign_keys.empty());
+  EXPECT_EQ(item->indexes[1].name, "label");
   const auto *sale = store->table("sale");
-  ASSERT_NE(sale, nullptr);
-  EXPECT_TRUE(sale->stub);
-  ASSERT_EQ(sale->foreign_keys.size(), 1u);
-  EXPECT_EQ(sale->foreign_keys[0].name, "sale_ibfk_1");
-  EXPECT_EQ(sale->foreign_keys[0].columns, std::vector<std::string>{"item_id"});
-  EXPECT_EQ(sale->foreign_keys[0].ref_table, "item");
-  EXPECT_EQ(sale->foreign_keys[0].ref_columns, std::vector<std::string>{"id"});
-
-  // The rest: sale's own key once, though item pointed it out too.  The
-  // tool is not asked for again.
-  server.calls.clear();
-  catalog = read(server, options, catalog,
-                 {{"store", "sale", "table"},
-                  {"store", "cheap", "view"},
-                  {"store", "restock", "procedure"},
-                  {"store", "price_of", "function"}});
-  for (const auto &call : server.calls) EXPECT_EQ(call.find("db.get_schema_columns"), std::string::npos);
-  store = catalog->find("store");
-  sale = store->table("sale");
-  EXPECT_FALSE(sale->stub);
   EXPECT_FALSE(sale->columns[0].nullable);  // not_null as a boolean
   EXPECT_EQ(sale->columns[2].default_value, "1");
-  ASSERT_EQ(sale->indexes.size(), 1u);  // the FOREIGN KEY constraint is no index
   ASSERT_EQ(sale->foreign_keys.size(), 1u);
-  EXPECT_EQ(sale->foreign_keys[0].ref_schema, "store");
-  const auto *cheap = store->view("cheap");
+  EXPECT_EQ(sale->foreign_keys[0].ref_table, "item");
+  EXPECT_EQ(sale->foreign_keys[0].ref_columns, std::vector<std::string>{"id"});
+  // Nothing else was read.
+  EXPECT_EQ(store->tables.size(), 2u);
+  EXPECT_TRUE(store->views.empty());
+  EXPECT_TRUE(store->listing.partial);
+
+  // A name not there is just not described, and stays wanted for the
+  // live catalog to note.
+  server.calls.clear();
+  catalog = read(server, options, catalog, {{"store", "gone", "table"}});
+  EXPECT_EQ(server.calls, std::vector<std::string>{"db.get_schema_columns store names=gone"});
+  EXPECT_TRUE(mdbls::still_wanted(*catalog, {"store", "gone", "table"}));
+
+  // A view the same way.
+  server.calls.clear();
+  catalog = read(server, options, catalog, {{"store", "cheap", "view"}});
+  EXPECT_EQ(server.calls, std::vector<std::string>{"db.get_schema_columns store names=cheap"});
+  const auto *cheap = catalog->find("store")->view("cheap");
+  ASSERT_NE(cheap, nullptr);
   EXPECT_FALSE(cheap->stub);
   EXPECT_EQ(cheap->columns, (std::vector<std::string>{"id", "label"}));
+}
+
+TEST(Mcp_catalog, routines_take_a_call_each) {
+  Fake_server server;
+  Mcp_catalog_options options;
+  auto catalog = reading(server, options);
+  catalog = read(server, options, catalog, {listing_key("store", "procedure", "")});
+  server.calls.clear();
+  catalog = read(server, options, catalog, {{"store", "restock", "procedure"}, {"store", "price_of", "function"}});
+  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.get_object_details store restock procedure",
+                                                    "db.get_object_details store price_of function"}));
+  const auto *store = catalog->find("store");
   const auto *restock = store->routine("restock", "procedure");
   EXPECT_FALSE(restock->stub);
   EXPECT_EQ(restock->parameter_list(), "IN n int(11), OUT done int(11)");
@@ -525,65 +365,33 @@ TEST(Mcp_catalog, without_schema_columns_details_take_a_call_each) {
   EXPECT_EQ(store->routine("price_of", "function")->returns, "decimal(10,2)");
 }
 
-TEST(Mcp_catalog, without_schema_columns_a_table_not_listed_is_looked_for_first) {
-  Fake_server server;
-  server.schema_columns = false;
-  server.extra["db.list_objects store table limit=1001 prefix=item"] = R"json([{"name":"item"},{"name":"items"}])json";
-  server.extra["db.list_objects store view limit=1001 prefix=item"] = "[]";
-  server.extra["db.list_objects store table limit=1001 prefix=gone"] = "[]";
-  server.extra["db.list_objects store view limit=1001 prefix=gone"] = "[]";
-  mdbls::Mcp_connection_state state;
-  state.no_schema_columns = true;
-  Mcp_catalog_options options;
-  options.state = &state;
-  auto catalog = reading(server, options);
-  state.no_schema_columns = true;  // the reading cleared it
-  catalog = read(server, options, catalog, {{"store", "item", "table"}, {"store", "gone", "table"}});
-  EXPECT_EQ(server.calls, (std::vector<std::string>{"db.list_objects store table limit=1001 prefix=item",
-                                                    "db.list_objects store view limit=1001 prefix=item",
-                                                    "db.list_objects store table limit=1001 prefix=gone",
-                                                    "db.list_objects store view limit=1001 prefix=gone",
-                                                    "db.get_object_details store item table"}));
-  const auto *store = catalog->find("store");
-  EXPECT_FALSE(store->table("item")->stub);
-  EXPECT_TRUE(store->table("items")->stub);
-  EXPECT_FALSE(mdbls::still_wanted(*catalog, {"store", "gone", "table"}));
-}
-
-TEST(Mcp_catalog, a_failure_of_schema_columns_that_may_pass_is_no_fallback) {
-  Fake_server server;
-  server.fail_on = "db.get_schema_columns store names=item";
-  server.permanent = false;
-  mdbls::Mcp_connection_state state;
-  Mcp_catalog_options options;
-  options.state = &state;
-  auto catalog = reading(server, options);
-  options.catalog = catalog.get();
-  std::string error;
-  bool permanent = true;
-  EXPECT_FALSE(mdbls::fetch_mcp_details(server.caller(), {{"store", "item", "table"}}, &error, &permanent, options));
-  EXPECT_EQ(error, "db.get_schema_columns: no such thing");
-  EXPECT_FALSE(permanent);
-  EXPECT_FALSE(state.no_schema_columns);
-  EXPECT_EQ(server.calls.size(), 1u);
+TEST(Mcp_catalog, a_failure_of_schema_columns_fails_the_details) {
+  for (const bool for_good : {false, true}) {
+    Fake_server server;
+    server.fail_on = "db.get_schema_columns store names=item";
+    server.permanent = for_good;
+    Mcp_catalog_options options;
+    auto catalog = reading(server, options);
+    options.catalog = catalog.get();
+    std::string error;
+    bool permanent = !for_good;
+    EXPECT_FALSE(mdbls::fetch_mcp_details(server.caller(), {{"store", "item", "table"}}, &error, &permanent, options));
+    EXPECT_EQ(error, "db.get_schema_columns: no such thing");
+    EXPECT_EQ(permanent, for_good);
+    EXPECT_EQ(server.calls.size(), 1u);
+  }
 }
 
 TEST(Mcp_catalog, a_schema_not_there_reads_nothing_and_fails_nothing_else) {
   Fake_server server;
-  server.all_types = false;
-  server.fail_on = "db.list_objects nowhere table limit=1001";
+  server.fail_on = "db.list_objects nowhere all limit=1001";
   server.permanent = true;
-  server.extra["db.get_schema_columns store names=sale"] = schema_columns({k_sale_object});
-  mdbls::Mcp_connection_state state;
   Mcp_catalog_options options;
-  options.state = &state;
   auto catalog = reading(server, options);
   // "nowhere" is not in the catalog: the schema list may be partial.
   catalog = read(server, options, catalog, {listing_key("nowhere", "table", ""), {"store", "sale", "table"}});
   EXPECT_FALSE(catalog->find("store")->table("sale")->stub);
   EXPECT_EQ(catalog->find("nowhere"), nullptr);
-  EXPECT_FALSE(state.no_all_types);
-  EXPECT_FALSE(state.no_schema_columns);
 }
 
 TEST(Mcp_catalog, a_failed_call_ends_the_reading_with_its_reason) {

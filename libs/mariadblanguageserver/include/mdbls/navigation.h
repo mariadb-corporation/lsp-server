@@ -136,6 +136,10 @@ struct Catalog_changes {
   // as written.  Coarse: a name a statement only reads counts too.
   std::vector<std::string> schemas;
   bool schema_list = false;  // it creates or drops a schema
+  // It holds statements whose effect cannot be told from their text: CALL,
+  // EXECUTE, PREPARE, SOURCE, or a compound statement (BEGIN NOT ATOMIC,
+  // IF, a loop, ...).  Anything may have changed.
+  bool unknown = false;
 };
 
 // The changes of `sql`, split with `options` as its starting state;

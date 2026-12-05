@@ -247,6 +247,49 @@ inline bool starts_with_word(std::string_view text, std::string_view word) {
   return text.size() == word.size() || !std::isalnum(static_cast<unsigned char>(text[word.size()]));
 }
 
+// The first `n` words of a statement, upper-cased, past blanks and
+// comments, and the openers of executable comments (`/*!NNNNN`, `/*M!`),
+// whose text runs.  Fewer at the first thing that is not a word, or a
+// comment that does not end.
+inline std::vector<std::string> statement_head_words(std::string_view s, size_t n) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (out.size() < n) {
+    for (;;) {
+      while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+      if (s.substr(i, 3) == "/*!" || s.substr(i, 4) == "/*M!") {
+        i += s[i + 2] == 'M' ? 4 : 3;
+        while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
+      } else if (s.substr(i, 2) == "/*") {
+        const auto e = s.find("*/", i + 2);
+        if (e == std::string_view::npos) return out;
+        i = e + 2;
+      } else if (s.substr(i, 1) == "#" || s.substr(i, 2) == "--") {
+        const auto e = s.find('\n', i);
+        if (e == std::string_view::npos) return out;
+        i = e + 1;
+      } else {
+        break;
+      }
+    }
+    size_t j = i;
+    while (j < s.size() && std::isalpha(static_cast<unsigned char>(s[j]))) ++j;
+    if (j == i) break;
+    out.push_back(upper(s.substr(i, j - i)));
+    i = j;
+  }
+  return out;
+}
+
+// Case-insensitive order, without lower-casing copies.
+struct Iless {
+  bool operator()(std::string_view a, std::string_view b) const {
+    return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
+      return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+    });
+  }
+};
+
 // Characters, not bytes, of UTF-8 text.
 inline size_t char_count(std::string_view text) {
   return static_cast<size_t>(std::count_if(text.begin(), text.end(), [](char ch) {

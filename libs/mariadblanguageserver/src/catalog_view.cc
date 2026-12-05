@@ -25,19 +25,6 @@
 
 namespace mdbls {
 
-namespace {
-
-// Case-insensitive order, without lower-casing copies.
-struct Iless {
-  bool operator()(const std::string &a, const std::string &b) const {
-    return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
-      return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
-    });
-  }
-};
-
-}  // namespace
-
 std::string Catalog_view::current_schema() const {
   if (!m_current.empty()) return m_current;
   for (const auto &l : m_layers) {
@@ -78,39 +65,37 @@ Catalog_view::Table_hit Catalog_view::find_table(std::string_view schema,
   if (hit.view != nullptr && hit.view->stub) m_wanted.insert({schema_name, hit.view->name, "view"});
   if (hit.table == nullptr && hit.view == nullptr) {
     // Not listed: read by name, as a table or a view, if it is there.
-    for (const auto &l : m_layers) {
-      const std::string s = unlisted_schema(l, schema);
-      if (s.empty()) continue;
-      const Schema *sc = l.catalog->find(s);
-      if (sc == nullptr || !sc->listing.covers("table", name) || !sc->listing.covers("view", name)) {
-        m_wanted.insert({s, std::string(name), "table"});
-      }
-    }
+    for_each_unlisted(schema, [&](const std::string &s, const Schema *sc) {
+      if (sc == nullptr || !sc->listing.covers_relation(name)) m_wanted.insert({s, std::string(name), "table"});
+    });
   }
   return hit;
 }
 
-std::string Catalog_view::unlisted_schema(const Catalog_layer &layer, std::string_view schema) const {
-  if (!layer.catalog) return {};
+void Catalog_view::for_each_unlisted(std::string_view schema,
+                                     const std::function<void(const std::string &, const Schema *)> &f) const {
   const std::string want = schema.empty() ? current_schema() : std::string(schema);
-  if (want.empty()) return {};
-  if (const Schema *s = layer.catalog->find(want)) return s->listing.partial ? s->name : std::string();
-  // Not there: the layer knows it is not, or has not listed it.
-  return layer.catalog->schema_listing().covers("schema", want) ? std::string() : want;
+  if (want.empty()) return;
+  for (const auto &l : m_layers) {
+    if (!l.catalog) continue;
+    if (const Schema *s = l.catalog->find(want)) {
+      if (s->listing.partial) f(s->name, s);
+    } else if (!l.catalog->schema_listing().covers("schema", want)) {
+      // Not there, and the layer does not know that it is not.
+      f(want, nullptr);
+    }
+  }
 }
 
 void Catalog_view::want_listing(std::string_view schema, std::initializer_list<const char *> types,
                                 std::string_view prefix) const {
-  for (const auto &l : m_layers) {
-    const std::string s = unlisted_schema(l, schema);
-    if (s.empty()) continue;
-    const Schema *sc = l.catalog->find(s);
+  for_each_unlisted(schema, [&](const std::string &s, const Schema *sc) {
     for (const char *type : types) {
       if (sc == nullptr || !sc->listing.covers(type, prefix)) {
         m_wanted.insert(listing_key(s, type, std::string(prefix)));
       }
     }
-  }
+  });
 }
 
 Catalog_view::Table_hit Catalog_view::find_table_in_layers(std::string_view schema,

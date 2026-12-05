@@ -506,9 +506,8 @@ def mcp_call_key(params):
                                                        "object_type") if k in args)
     if "object_names" in args:
         key += ("names=" + ",".join(args["object_names"]),)
-    for k in ("limit", "offset"):
-        if k in args:
-            key += ("%s=%d" % (k, args[k]),)
+    if "limit" in args:
+        key += ("limit=%d" % args["limit"],)
     if "name_prefix" in args:
         key += ("prefix=" + args["name_prefix"],)
     return key
@@ -520,7 +519,7 @@ OBJECT_TYPES = ("table", "view", "procedure", "function", "trigger", "event", "s
 def listing(params):
     """db.list_schemas' or db.list_objects' answer, made from the per-type
     lists in MCP_ANSWERS: object_type "all" with each row's type, the names
-    starting with name_prefix (any case), by name, offset and limit."""
+    starting with name_prefix (any case), by name, at most limit."""
     args = params["arguments"]
     if params["tool"] == "db.list_schemas":
         rows = list(MCP_ANSWERS[("db.list_schemas",)])
@@ -535,13 +534,12 @@ def listing(params):
     prefix = args.get("name_prefix", "").lower()
     rows = sorted((r for r in rows if r[name].lower().startswith(prefix)),
                   key=lambda r: (r[name], r.get("type", "")))
-    offset = args.get("offset", 0)
-    return rows[offset:offset + args["limit"]] if "limit" in args else rows[offset:]
+    return rows[:args["limit"]] if "limit" in args else rows
 
 
 def schema_columns(schema, names=None):
     """db.get_schema_columns' answer, made from the db.list_objects and
-    db.get_object_details answers in MCP_ANSWERS."""
+    db.get_object_details shapes in MCP_ANSWERS."""
     objects = []
     for kind in ("table", "view"):
         for o in MCP_ANSWERS[("db.list_objects", schema, kind)]:
@@ -575,22 +573,10 @@ def mcp_answer(params):
     """What the extension hands on for a mariadb/dbCall request."""
     if params["tool"] == "db.get_schema_columns":
         args = params["arguments"]
-        answer = schema_columns(args["schema_name"], args.get("object_names"))
-        if "limit" in args:
-            offset = args.get("offset", 0)
-            answer["has_more_pages"] = len(answer["objects"]) > offset + args["limit"]
-            answer["objects"] = answer["objects"][offset:offset + args["limit"]]
-        return answer
+        return schema_columns(args["schema_name"], args.get("object_names"))
     if params["tool"] in ("db.list_schemas", "db.list_objects"):
         return listing(params)
     return MCP_ANSWERS[mcp_call_key(params)]
-
-
-# How an extension without db.get_schema_columns refuses it.
-NO_SCHEMA_COLUMNS = "the extension does not serve db.get_schema_columns"
-# How a plugin without object_type "all" refuses it.
-NO_ALL_TYPES = ("'all' is not a supported object type. Supported types are: table, view, "
-                "function, procedure, sequence, trigger, event.")
 
 
 def labels_when_read(c, pos, want="item", timeout=30):
@@ -612,10 +598,6 @@ class Mcp_mode(unittest.TestCase):
     secret store are needed."""
 
     CONNECTION = "mariadb://app@db.example.com:3306"
-    # Whether the client serves db.get_schema_columns, and db.list_objects
-    # of object_type "all".
-    SCHEMA_COLUMNS = True
-    ALL_TYPES = True
 
     def setUp(self):
         self.client = Client(BINARY, args=["--mcp"])
@@ -626,10 +608,6 @@ class Mcp_mode(unittest.TestCase):
             params = msg["params"]
             self.assertEqual(params["connection"], self.CONNECTION)
             self.calls.append(mcp_call_key(params))
-            if params["tool"] == "db.get_schema_columns" and not self.SCHEMA_COLUMNS:
-                raise Request_error(NO_SCHEMA_COLUMNS, data={"permanent": True})
-            if params["arguments"].get("object_type") == "all" and not self.ALL_TYPES:
-                raise Request_error(NO_ALL_TYPES, data={"permanent": True})
             return mcp_answer(params)
 
         self.client.request_handler = answer
@@ -665,25 +643,16 @@ class Mcp_mode(unittest.TestCase):
         self.assertIn("**table** `store`.`item`", h["contents"]["value"])
         self.assertIn("From the connected server.", h["contents"]["value"])
         # The reading read the schema names, a page of them; the document's
-        # schema was listed up front, its tables and views (one call for
-        # every type where the tool lists "all"); the details were read for
-        # what the requests used - item, once - and for nothing else.
+        # schema was listed up front, every type in one call; the details
+        # were read for what the requests used - item, once - and for
+        # nothing else.
         self.assertEqual(self.calls[0], ("db.execute_sql",))
         self.assertEqual(self.calls[1], ("db.list_schemas", "limit=1001"))
         listings = [k for k in self.calls if k[0] == "db.list_objects"]
-        if self.ALL_TYPES:
-            self.assertEqual(listings, [("db.list_objects", "store", "all", "limit=1001")])
-        else:
-            self.assertEqual(listings, [("db.list_objects", "store", "all", "limit=1001"),
-                                        ("db.list_objects", "store", "table", "limit=1001"),
-                                        ("db.list_objects", "store", "view", "limit=1001")])
+        self.assertEqual(listings, [("db.list_objects", "store", "all", "limit=1001")])
         details = [k for k in self.calls
                    if k[0] in ("db.get_object_details", "db.get_schema_columns")]
-        if self.SCHEMA_COLUMNS:
-            self.assertEqual(details, [("db.get_schema_columns", "store", "names=item")])
-        else:
-            self.assertEqual(details, [("db.get_schema_columns", "store", "names=item"),
-                                       ("db.get_object_details", "store", "item", "table")])
+        self.assertEqual(details, [("db.get_schema_columns", "store", "names=item")])
         sig = c.request("textDocument/signatureHelp", {
             "textDocument": {"uri": URI}, "position": pos})
         self.assertIsNone(sig)
@@ -782,8 +751,7 @@ class Mcp_mode(unittest.TestCase):
         answer = c.request_handler
 
         def hold(msg):
-            if msg["params"]["tool"] == "db.get_object_details" or (
-                    msg["params"]["tool"] == "db.get_schema_columns" and self.SCHEMA_COLUMNS):
+            if msg["params"]["tool"] == "db.get_schema_columns":
                 held.append(msg)
                 return Client.NO_ANSWER
             return answer(msg)
@@ -866,30 +834,6 @@ class Mcp_mode(unittest.TestCase):
         self.assertEqual(asked, ["db.execute_sql"])
         # tearDown closes: the catalog thread waiting on the answer is let
         # go, and the server exits with 0.
-
-
-class Mcp_mode_without_schema_columns(Mcp_mode):
-    """As Mcp_mode, with a client that refuses db.get_schema_columns and
-    db.list_objects of object_type "all" for good, as an older extension or
-    MCP server does: tables and views are read one db.get_object_details
-    call each, and listings take a call per type."""
-
-    SCHEMA_COLUMNS = False
-    ALL_TYPES = False
-
-    def test_the_tool_is_not_asked_for_again(self):
-        c = self.client
-        text, pos = split_cursor("SELECT i.| FROM item i JOIN sale s ON s.item_id = i.id;\n")
-        self.connect(text)
-        self.assertIn("label", labels_when_read(c, pos, want="label"))
-        pos2 = position_of(text, "sale s")
-        deadline = time.monotonic() + 30
-        while (("db.get_object_details", "store", "sale", "table") not in self.calls
-               and time.monotonic() < deadline):
-            c.request("textDocument/hover", {"textDocument": {"uri": URI}, "position": pos2})
-            time.sleep(0.1)
-        asked = [k for k in self.calls if k[0] == "db.get_schema_columns"]
-        self.assertEqual(len(asked), 1)
 
 
 @unittest.skipUnless(sandbox.mariadbd() and sandbox.shell_bin_dir(),
