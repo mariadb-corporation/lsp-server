@@ -504,8 +504,9 @@ of the objects its `CREATE`, `ALTER`, `DROP` and `RENAME` statements name (quali
 the schema in use there), forgets what it had of them, and reads again only what had
 been read of them; the schema names too when the script creates or drops a schema. A
 script without such statements makes no call. A script that runs statements its text
-does not show (`CALL`, `EXECUTE`, `PREPARE`, `SOURCE`, a compound statement such as
-`BEGIN NOT ATOMIC` or `IF`) may have changed anything, and makes a reading instead.
+does not show (`CALL`, `EXECUTE`, `PREPARE`, `SOURCE`, `SET STATEMENT ... FOR`, a
+compound statement such as `BEGIN NOT ATOMIC` or `IF`) may have changed anything, and
+makes a reading instead.
 
 The server relies on the `db.*` tools of the MariaDB Shell and MCP plugin it is released
 with, `db.get_schema_columns` and `object_type` "all" among them: it has no fallback for

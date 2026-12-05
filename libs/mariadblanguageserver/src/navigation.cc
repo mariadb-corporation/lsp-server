@@ -452,6 +452,8 @@ bool runs_other_statements(std::string_view text, const std::vector<std::string>
   static constexpr std::string_view k_heads[] = {"CALL", "EXECUTE", "PREPARE", "SOURCE", "DECLARE", "IF",
                                                  "CASE", "LOOP",    "REPEAT",  "WHILE",  "FOR"};
   if (std::find(std::begin(k_heads), std::end(k_heads), w[0]) != std::end(k_heads)) return true;
+  // SET STATEMENT ... FOR runs the statement after FOR, which may be DDL.
+  if (w[0] == "SET" && w.size() > 1 && w[1] == "STATEMENT") return true;
   // BEGIN and BEGIN WORK start a transaction; any other BEGIN a block.
   return w[0] == "BEGIN" && w.size() > 1 && w[1] != "WORK";
 }

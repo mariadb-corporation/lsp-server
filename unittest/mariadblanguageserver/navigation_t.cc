@@ -351,7 +351,8 @@ TEST(Catalog_changes, statements_that_run_others_may_change_anything) {
   for (const char *sql : {"CALL migrate();", "/* go */ EXECUTE IMMEDIATE 'CREATE TABLE store.t2 (id INT)';",
                           "PREPARE s FROM 'DROP TABLE t';", "SOURCE schema.sql;", "\\. schema.sql",
                           "BEGIN NOT ATOMIC CREATE TABLE t (id INT); END;",
-                          "IF @a THEN DROP TABLE t; END IF;"}) {
+                          "IF @a THEN DROP TABLE t; END IF;",
+                          "SET STATEMENT max_statement_time=60 FOR ALTER TABLE t ADD c INT;"}) {
     EXPECT_TRUE(catalog_changes(sql, Index_options{}, "shop", cache).unknown) << sql;
   }
   // A transaction is no block, and a routine created is not run.

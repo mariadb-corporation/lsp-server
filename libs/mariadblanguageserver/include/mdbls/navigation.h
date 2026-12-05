@@ -137,8 +137,9 @@ struct Catalog_changes {
   std::vector<std::string> schemas;
   bool schema_list = false;  // it creates or drops a schema
   // It holds statements whose effect cannot be told from their text: CALL,
-  // EXECUTE, PREPARE, SOURCE, or a compound statement (BEGIN NOT ATOMIC,
-  // IF, a loop, ...).  Anything may have changed.
+  // EXECUTE, PREPARE, SOURCE, SET STATEMENT ... FOR, or a compound
+  // statement (BEGIN NOT ATOMIC, IF, a loop, ...).  Anything may have
+  // changed.
   bool unknown = false;
 };
 
