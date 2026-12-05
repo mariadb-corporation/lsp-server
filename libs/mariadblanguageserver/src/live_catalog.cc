@@ -358,32 +358,126 @@ std::optional<Live_snapshot> fetch_live_catalog(const Connection_uri &, std::str
 
 #endif
 
+namespace {
+
+// A name of a listing, as a stub of `s`, unless `s` has it already.
+void add_listed(Schema &s, const Listed_names::Name &n) {
+  if (n.type == "table") {
+    if (s.table(n.name) != nullptr || s.view(n.name) != nullptr) return;
+    Table t;
+    t.name = n.name;
+    t.stub = true;
+    if (!n.comment.empty()) t.options.emplace_back("comment", n.comment);
+    s.tables.push_back(std::move(t));
+  } else if (n.type == "view") {
+    if (s.view(n.name) != nullptr || s.table(n.name) != nullptr) return;
+    View v;
+    v.name = n.name;
+    v.stub = true;
+    s.views.push_back(std::move(v));
+  } else if (n.type == "procedure" || n.type == "function") {
+    if (s.routine(n.name, n.type) != nullptr) return;
+    Routine r;
+    r.name = n.name;
+    r.kind = n.type;
+    r.stub = true;
+    s.routines.push_back(std::move(r));
+  } else if (n.type == "trigger") {
+    if (s.trigger(n.name) == nullptr) s.triggers.emplace_back().name = n.name;
+  } else if (n.type == "event") {
+    if (s.event(n.name) == nullptr) s.events.emplace_back().name = n.name;
+  } else if (n.type == "sequence") {
+    if (s.sequence(n.name) == nullptr) s.sequences.emplace_back().name = n.name;
+  }
+}
+
+// Drops the objects of `type` ("" every type) of `s` that start with
+// `prefix` and are not among `names` (lower-cased "type name"): a complete
+// listing no longer lists them.
+void drop_unlisted(Schema &s, const std::string &type, const std::string &prefix,
+                   const std::set<std::string> &names) {
+  const auto gone = [&](const char *t, const std::string &name) {
+    return (type.empty() || type == t) && istarts_with(name, prefix) &&
+           names.count(std::string(t) + " " + lower(name)) == 0;
+  };
+  std::erase_if(s.tables, [&](const Table &x) { return gone("table", x.name); });
+  std::erase_if(s.views, [&](const View &x) { return gone("view", x.name); });
+  std::erase_if(s.routines, [&](const Routine &x) { return gone(x.kind == "procedure" ? "procedure" : "function", x.name); });
+  std::erase_if(s.triggers, [&](const Trigger &x) { return gone("trigger", x.name); });
+  std::erase_if(s.events, [&](const Event &x) { return gone("event", x.name); });
+  std::erase_if(s.sequences, [&](const Sequence &x) { return gone("sequence", x.name); });
+}
+
+}  // namespace
+
 std::shared_ptr<const Catalog> apply_details(const Catalog &catalog,
                                              const Catalog_details &details) {
   std::vector<Schema> schemas = catalog.schemas();
+  Listing schema_listing = catalog.schema_listing();
+  // Pointers stay valid until the next schema is added or dropped.
   auto schema = [&](const std::string &name) -> Schema * {
     for (auto &s : schemas) {
       if (iequals(s.name, name)) return &s;
     }
     return nullptr;
   };
+  auto schema_or_new = [&](const std::string &name) -> Schema & {
+    if (Schema *s = schema(name)) return *s;
+    Schema &s = schemas.emplace_back();
+    s.name = name;
+    s.declared = true;
+    // Only what was read of it is known.
+    s.listing.partial = true;
+    return s;
+  };
+  for (const auto &l : details.listed) {
+    if (l.type == "schema") {
+      for (const auto &n : l.names) {
+        if (schema(n.name) != nullptr) continue;
+        Schema &s = schema_or_new(n.name);
+        if (!n.comment.empty()) s.options.emplace_back("comment", n.comment);
+      }
+      if (l.complete) {
+        std::erase_if(schemas, [&](const Schema &s) {
+          return istarts_with(s.name, l.prefix) &&
+                 std::none_of(l.names.begin(), l.names.end(),
+                              [&](const Listed_names::Name &n) { return iequals(n.name, s.name); });
+        });
+        schema_listing.add("schema", l.prefix);
+      }
+      continue;
+    }
+    // A schema not known gets objects only when it has some.
+    if (schema(l.schema) == nullptr && l.names.empty()) continue;
+    Schema &s = schema_or_new(l.schema);
+    for (const auto &n : l.names) add_listed(s, n);
+    if (l.complete) {
+      std::set<std::string> names;
+      for (const auto &n : l.names) names.insert(n.type + " " + lower(n.name));
+      drop_unlisted(s, l.type, l.prefix, names);
+      s.listing.add(l.type, l.prefix);
+    }
+  }
   for (const auto &[sname, table] : details.tables) {
-    Schema *s = schema(sname);
-    Table *t = s != nullptr ? s->table(table.name) : nullptr;
-    if (t == nullptr) continue;
+    Schema &s = schema_or_new(sname);
+    Table *t = s.table(table.name);
+    if (t == nullptr) {
+      // Read by name: not listed before.
+      std::erase_if(s.views, [&](const View &v) { return iequals(v.name, table.name); });
+      t = &s.tables.emplace_back();
+    }
     *t = table;
     t->stub = false;
   }
   for (const auto &[sname, view] : details.views) {
-    Schema *s = schema(sname);
-    if (s == nullptr) continue;
-    for (auto &v : s->views) {
-      if (iequals(v.name, view.name)) {
-        v = view;
-        v.stub = false;
-        break;
-      }
+    Schema &s = schema_or_new(sname);
+    auto it = std::find_if(s.views.begin(), s.views.end(), [&](const View &v) { return iequals(v.name, view.name); });
+    if (it == s.views.end()) {
+      std::erase_if(s.tables, [&](const Table &t) { return iequals(t.name, view.name); });
+      it = s.views.insert(s.views.end(), View{});
     }
+    *it = view;
+    it->stub = false;
   }
   for (const auto &[sname, routine] : details.routines) {
     Schema *s = schema(sname);
@@ -405,7 +499,25 @@ std::shared_ptr<const Catalog> apply_details(const Catalog &catalog,
     });
     if (!known) t->foreign_keys.push_back(fk);
   }
-  return std::make_shared<const Catalog>(Catalog::from_schemas(std::move(schemas)));
+  return std::make_shared<const Catalog>(Catalog::from_schemas(std::move(schemas), std::move(schema_listing)));
+}
+
+bool still_wanted(const Catalog &catalog, const Object_key &o) {
+  const Schema *sc = catalog.find(o.schema);
+  if (is_listing(o)) {
+    if (listed_type(o) == "schema") return !catalog.schema_listing().covers("schema", o.name);
+    return sc != nullptr ? !sc->listing.covers(listed_type(o), o.name)
+                         : !catalog.schema_listing().covers("schema", o.schema);
+  }
+  if (sc == nullptr) return !catalog.schema_listing().covers("schema", o.schema);
+  if (o.type == "table" || o.type == "view") {
+    if (const Table *t = sc->table(o.name)) return t->stub;
+    if (const View *v = sc->view(o.name)) return v->stub;
+    // Not there: looked for until a listing says it is not.
+    return !sc->listing.covers("table", o.name) || !sc->listing.covers("view", o.name);
+  }
+  const Routine *r = sc->routine(o.name, o.type);
+  return r != nullptr && r->stub;
 }
 
 Live_catalog::Live_catalog(std::string uri, Live_catalog_options options,
@@ -448,25 +560,21 @@ bool Live_catalog::details(const std::set<Object_key> &objects, std::chrono::mil
   return future.wait_for(wait) == std::future_status::ready;
 }
 
-namespace {
-
-// Whether `o` is a stub of `catalog`.
-bool is_stub(const Catalog &catalog, const Object_key &o) {
-  const Schema *sc = catalog.find(o.schema);
-  if (sc == nullptr) return false;
-  if (o.type == "table") {
-    const Table *t = sc->table(o.name);
-    return t != nullptr && t->stub;
+void Live_catalog::use_schema(const std::string &schema) {
+  if (schema.empty() || !m_options.fetch_details) return;
+  std::set<Object_key> keys;
+  {
+    std::lock_guard lock(m_mutex);
+    if (!m_in_use.insert(schema).second) return;
+    add_use_keys(schema, keys);
   }
-  if (o.type == "view") {
-    const View *v = sc->view(o.name);
-    return v != nullptr && v->stub;
-  }
-  const Routine *r = sc->routine(o.name, o.type);
-  return r != nullptr && r->stub;
+  request_details(keys, [] {});
 }
 
-}  // namespace
+void Live_catalog::add_use_keys(const std::string &schema, std::set<Object_key> &keys) const {
+  keys.insert(listing_key(schema, "table", ""));
+  keys.insert(listing_key(schema, "view", ""));
+}
 
 void Live_catalog::read_details(std::vector<Detail_request> requests) {
   // Each object once, and only those that did not fail.
@@ -483,18 +591,14 @@ void Live_catalog::read_details(std::vector<Detail_request> requests) {
   for (auto &r : requests) r.done();
 }
 
-void Live_catalog::fetch_details(const std::set<Object_key> &asked, bool background) {
-  // The rest of schema `s` is not read in the background.  Under m_mutex.
-  const auto drop_fill = [this](const std::string &s) {
-    m_fill.erase(m_fill.lower_bound({s, "", ""}), m_fill.lower_bound({s + '\0', "", ""}));
-  };
-  // Only those still stubs.
+void Live_catalog::fetch_details(const std::set<Object_key> &asked) {
+  // Only what the snapshot still lacks; nothing before the first reading
+  // (the schemas in use are listed with it).
   std::set<Object_key> wanted = asked;
   const auto snap = snapshot();
   const Catalog *catalog = snap ? snap->catalog.get() : nullptr;
-  if (catalog != nullptr) {
-    std::erase_if(wanted, [&](const Object_key &o) { return !is_stub(*catalog, o); });
-  }
+  if (catalog == nullptr) return;
+  std::erase_if(wanted, [&](const Object_key &o) { return !still_wanted(*catalog, o); });
   if (wanted.empty()) return;
   std::string error;
   const auto details = m_options.fetch_details(
@@ -505,16 +609,12 @@ void Live_catalog::fetch_details(const std::set<Object_key> &asked, bool backgro
   if (!details) {
     if (m_options.log) m_options.log("live catalog " + m_normalized + ": details: " + error);
     std::lock_guard lock(m_mutex);
-    // A background batch nobody asked for does not keep a request from
-    // asking for its objects.
-    if (!background) m_details_failed.insert(wanted.begin(), wanted.end());
-    // Nor the rest of their schemas in the background.
-    for (const auto &o : wanted) drop_fill(o.schema);
+    m_details_failed.insert(wanted.begin(), wanted.end());
     return;
   }
   // Into the snapshot of now: a reading may have replaced the one the
-  // stubs were found in.  The catalog is copied outside the lock, which
-  // requests take for snapshot().
+  // request saw.  The catalog is copied outside the lock, which requests
+  // take for snapshot().
   std::shared_ptr<const Live_snapshot> base = snapshot();
   for (;;) {
     if (!base || !base->catalog) return;
@@ -530,46 +630,108 @@ void Live_catalog::fetch_details(const std::set<Object_key> &asked, bool backgro
   }
   std::lock_guard lock(m_mutex);
   const Catalog &now = *m_snapshot->catalog;
-  // Asked for but not described (gone since the reading): not again.
+  // What the answer did not give (gone since, not there, more than a
+  // page): not again.
   for (const auto &o : wanted) {
-    if (is_stub(now, o)) m_details_failed.insert(o);
-  }
-  // Tables and views of a schema the answer did not name to fill (read
-  // one call each now, without db.get_schema_columns): no more of it in
-  // the background.
-  for (const auto &o : wanted) {
-    if (o.type != "table" && o.type != "view") continue;
-    const bool named = std::any_of(details->fill.begin(), details->fill.end(),
-                                   [&](const std::string &f) { return iequals(f, o.schema); });
-    if (!named) drop_fill(o.schema);
-  }
-  for (const auto &name : details->fill) {
-    const Schema *sc = now.find(name);
-    if (sc == nullptr) continue;
-    // Queued already: a batch of the fill names its schema again.
-    const auto queued = m_fill.lower_bound({sc->name, "", ""});
-    if (queued != m_fill.end() && queued->schema == sc->name) continue;
-    const auto add = [&](const Object_key &o) {
-      if (m_details_failed.count(o) == 0) m_fill.insert(o);
-    };
-    for (const auto &t : sc->tables) {
-      if (t.stub) add({sc->name, t.name, "table"});
-    }
-    for (const auto &v : sc->views) {
-      if (v.stub) add({sc->name, v.name, "view"});
+    if (still_wanted(now, o)) {
+      m_details_failed.insert(o);
+    } else {
+      m_read.insert(o);
     }
   }
 }
 
-std::set<Object_key> Live_catalog::next_fill() {
-  std::set<Object_key> batch;
-  if (m_fill.empty()) return batch;
-  const std::string schema = m_fill.begin()->schema;
-  for (auto it = m_fill.begin(); it != m_fill.end() && it->schema == schema && batch.size() < k_fill_batch;) {
-    batch.insert(*it);
-    it = m_fill.erase(it);
+std::shared_ptr<const Catalog> Live_catalog::reread(std::shared_ptr<const Catalog> catalog,
+                                                    const std::set<Object_key> &keys) {
+  // Listings of all names first: what they list decides what else is
+  // still wanted (a listing by prefix, a table by name).
+  std::set<Object_key> first, then;
+  for (const auto &k : keys) (is_listing(k) && k.name.empty() ? first : then).insert(k);
+  for (const auto *stage : {&first, &then}) {
+    std::set<Object_key> wanted;
+    for (const auto &k : *stage) {
+      if (still_wanted(*catalog, k)) wanted.insert(k);
+    }
+    if (wanted.empty()) continue;
+    std::string error;
+    const auto details = m_options.fetch_details(
+        m_uri, catalog.get(), std::vector<Object_key>(wanted.begin(), wanted.end()), &error, [this] {
+          std::lock_guard lock(m_mutex);
+          return m_stop;
+        });
+    if (!details) {
+      // Asked for again when a request wants it.
+      if (m_options.log) m_options.log("live catalog " + m_normalized + ": reading again: " + error);
+      continue;
+    }
+    catalog = apply_details(*catalog, *details);
+    std::lock_guard lock(m_mutex);
+    for (const auto &k : wanted) {
+      if (!still_wanted(*catalog, k)) m_read.insert(k);
+    }
   }
-  return batch;
+  return catalog;
+}
+
+void Live_catalog::refresh_schemas(const std::vector<std::string> &schemas, bool schema_list) {
+  if (!m_options.fetch_details) return refresh();
+  if (schemas.empty() && !schema_list) return;
+  {
+    std::lock_guard lock(m_mutex);
+    if (!m_scope) m_scope.emplace();
+    m_scope->schemas.insert(m_scope->schemas.end(), schemas.begin(), schemas.end());
+    m_scope->schema_list = m_scope->schema_list || schema_list;
+  }
+  m_cv.notify_all();
+}
+
+void Live_catalog::reread_schemas(const Refresh_scope &scope) {
+  const auto base = snapshot();
+  if (!base || !base->catalog) return;
+  const auto in_scope = [&](const std::string &schema) {
+    return std::any_of(scope.schemas.begin(), scope.schemas.end(),
+                       [&](const std::string &s) { return iequals(s, schema); });
+  };
+  const auto ours = [&](const Object_key &k) {
+    return in_scope(k.schema) || (scope.schema_list && listed_type(k) == "schema");
+  };
+  std::set<Object_key> keys;
+  {
+    std::lock_guard lock(m_mutex);
+    for (auto it = m_read.begin(); it != m_read.end();) {
+      if (ours(*it)) {
+        keys.insert(*it);
+        it = m_read.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    std::erase_if(m_details_failed, ours);
+    for (const auto &s : m_in_use) {
+      if (in_scope(s)) add_use_keys(s, keys);
+    }
+  }
+  if (scope.schema_list) keys.insert(listing_key("", "schema", ""));
+  // What is read again is forgotten first.
+  std::vector<Schema> schemas = base->catalog->schemas();
+  for (auto &s : schemas) {
+    if (!in_scope(s.name)) continue;
+    Schema reset;
+    reset.name = s.name;
+    reset.declared = s.declared;
+    reset.options = s.options;
+    reset.listing.partial = true;
+    s = std::move(reset);
+  }
+  Listing listing = base->catalog->schema_listing();
+  if (scope.schema_list) listing = {true, {}};
+  auto catalog = reread(std::make_shared<const Catalog>(Catalog::from_schemas(std::move(schemas), std::move(listing))),
+                        keys);
+  auto next = std::make_shared<Live_snapshot>(*base);
+  next->catalog = std::move(catalog);
+  next->fetched = std::chrono::system_clock::now();
+  std::lock_guard lock(m_mutex);
+  m_snapshot = std::move(next);
 }
 
 void Live_catalog::refresh() {
@@ -645,7 +807,7 @@ void Live_catalog::run() {
           // After a failure the retry keeps its back-off.
           if (last_success) next = after(*last_success, m_interval);
         }
-        if (m_stop || m_wanted || !m_detail_requests.empty() || !m_fill.empty()) break;
+        if (m_stop || m_wanted || m_scope || !m_detail_requests.empty()) break;
         if (next == Clock::time_point::max()) {
           m_cv.wait(lock);
         } else if (m_cv.wait_until(lock, next) == std::cv_status::timeout) {
@@ -653,29 +815,33 @@ void Live_catalog::run() {
         }
       }
       if (m_stop) return;
-      // The refresh interval or a retry's time came (also while filling,
-      // which keeps the loop from waiting).  Waiting requests are answered
-      // first.
+      // The refresh interval or a retry's time came.  Waiting requests are
+      // answered first.
       const bool due = m_detail_requests.empty() && next != Clock::time_point::max() &&
                        Clock::now() >= next;
       asked = m_wanted;
       if (asked) unconfigured = 0;
       if (!m_wanted && !due) {
-        // Only details were asked for, or are to be filled in: the
-        // schedule stays as it is.  Requests come first.
-        if (!m_detail_requests.empty()) {
+        // Only some schemas are to be read again, or details were asked
+        // for: the schedule stays as it is.  What a run changed comes
+        // before the requests after it.
+        if (m_scope) {
+          const Refresh_scope scope = std::move(*m_scope);
+          m_scope.reset();
+          lock.unlock();
+          reread_schemas(scope);
+          if (m_on_update) m_on_update();
+        } else {
           auto requests = std::move(m_detail_requests);
           m_detail_requests.clear();
           lock.unlock();
           read_details(std::move(requests));
-        } else {
-          const auto fill = next_fill();
-          lock.unlock();
-          fetch_details(fill, true);
         }
         continue;
       }
       m_wanted = false;
+      // A reading reads again what any scope would.
+      m_scope.reset();
     }
     next = Clock::time_point::max();
 
@@ -761,14 +927,24 @@ void Live_catalog::run() {
         wipe(*password);
       }
     }
+    if (snap && snap->catalog && m_options.fetch_details) {
+      // What was read since the last reading, and the schemas in use, read
+      // again before the snapshot goes out.
+      std::set<Object_key> keys;
+      {
+        std::lock_guard lock(m_mutex);
+        keys.swap(m_read);
+        m_details_failed.clear();
+        for (const auto &s : m_in_use) add_use_keys(s, keys);
+      }
+      snap->catalog = reread(snap->catalog, keys);
+    }
     {
       std::lock_guard lock(m_mutex);
       ++m_attempts;
       if (snap) {
         m_snapshot = std::make_shared<const Live_snapshot>(std::move(*snap));
         m_error.clear();
-        m_details_failed.clear();
-        m_fill.clear();
         last_success = Clock::now();
         next = after(*last_success, m_interval);
       } else {

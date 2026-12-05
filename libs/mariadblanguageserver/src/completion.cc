@@ -534,10 +534,10 @@ Completion_list complete(std::string_view text, const Statement_index &index, ui
           b.add(h.view->name, Completion_kind::view, rank,
                 "view" + (h.schema->name.empty() ? std::string() : " in " + h.schema->name));
         }
-      });
+      }, out.prefix);
     };
     auto add_schemas = [&](int rank) {
-      for (const auto &s : catalogs.schema_names()) b.add(s, Completion_kind::schema, rank, "schema");
+      for (const auto &s : catalogs.schema_names(out.prefix)) b.add(s, Completion_kind::schema, rank, "schema");
     };
     auto add_routines = [&](std::string_view schema, const char *kind, int rank) {
       catalogs.for_each_routine(schema, [&](const Catalog_view::Routine_hit &h) {
@@ -552,7 +552,7 @@ Completion_list complete(std::string_view text, const Statement_index &index, ui
         } else {
           b.add(h.routine->name, Completion_kind::routine, rank, detail);
         }
-      });
+      }, out.prefix);
     };
     auto add_builtins = [&](int rank) {
       if (quoted) return;
@@ -868,7 +868,7 @@ Completion_list complete(std::string_view text, const Statement_index &index, ui
             } else {
               add_dotted(name, kind, r, what, name);
             }
-          });
+          }, out.prefix);
         };
         auto is_system_schema = [](std::string_view schema) {
           return iequals(schema, "information_schema") || iequals(schema, "mysql") ||
@@ -947,7 +947,7 @@ Completion_list complete(std::string_view text, const Statement_index &index, ui
           // brings its table into FROM.
           const std::string current = catalogs.current_schema();
           if (!current.empty()) add_dotted_tables(current, 1, 1, false);
-          for (const auto &sc : catalogs.schema_names()) {
+          for (const auto &sc : catalogs.schema_names(out.prefix)) {
             if (sc.empty()) continue;
             add_dotted(sc, Completion_kind::schema, is_system_schema(sc) ? 3 : current.empty() ? 1 : 2,
                        "schema", sc);

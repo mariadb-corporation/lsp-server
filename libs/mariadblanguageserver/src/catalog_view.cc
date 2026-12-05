@@ -74,9 +74,43 @@ Catalog_view::Table_hit Catalog_view::find_table(std::string_view schema,
                                                  std::string_view name) const {
   const Table_hit hit = find_table_in_layers(schema, name);
   const std::string schema_name = hit.schema != nullptr ? hit.schema->name : std::string();
-  if (hit.table != nullptr && hit.table->stub) m_stubs.insert({schema_name, hit.table->name, "table"});
-  if (hit.view != nullptr && hit.view->stub) m_stubs.insert({schema_name, hit.view->name, "view"});
+  if (hit.table != nullptr && hit.table->stub) m_wanted.insert({schema_name, hit.table->name, "table"});
+  if (hit.view != nullptr && hit.view->stub) m_wanted.insert({schema_name, hit.view->name, "view"});
+  if (hit.table == nullptr && hit.view == nullptr) {
+    // Not listed: read by name, as a table or a view, if it is there.
+    for (const auto &l : m_layers) {
+      const std::string s = unlisted_schema(l, schema);
+      if (s.empty()) continue;
+      const Schema *sc = l.catalog->find(s);
+      if (sc == nullptr || !sc->listing.covers("table", name) || !sc->listing.covers("view", name)) {
+        m_wanted.insert({s, std::string(name), "table"});
+      }
+    }
+  }
   return hit;
+}
+
+std::string Catalog_view::unlisted_schema(const Catalog_layer &layer, std::string_view schema) const {
+  if (!layer.catalog) return {};
+  const std::string want = schema.empty() ? current_schema() : std::string(schema);
+  if (want.empty()) return {};
+  if (const Schema *s = layer.catalog->find(want)) return s->listing.partial ? s->name : std::string();
+  // Not there: the layer knows it is not, or has not listed it.
+  return layer.catalog->schema_listing().covers("schema", want) ? std::string() : want;
+}
+
+void Catalog_view::want_listing(std::string_view schema, std::initializer_list<const char *> types,
+                                std::string_view prefix) const {
+  for (const auto &l : m_layers) {
+    const std::string s = unlisted_schema(l, schema);
+    if (s.empty()) continue;
+    const Schema *sc = l.catalog->find(s);
+    for (const char *type : types) {
+      if (sc == nullptr || !sc->listing.covers(type, prefix)) {
+        m_wanted.insert(listing_key(s, type, std::string(prefix)));
+      }
+    }
+  }
 }
 
 Catalog_view::Table_hit Catalog_view::find_table_in_layers(std::string_view schema,
@@ -112,19 +146,27 @@ Catalog_view::Routine_hit Catalog_view::find_routine(std::string_view schema, st
   for (const auto &l : m_layers) {
     for (const Schema *s : schemas_for(l, schema)) {
       if (const Routine *r = s->routine(name, kind)) {
-        if (r->stub) m_stubs.insert({s->name, r->name, r->kind});
+        if (r->stub) m_wanted.insert({s->name, r->name, r->kind});
         return {r, s, &l};
       }
     }
   }
+  if (kind.empty()) {
+    want_listing(schema, {"procedure", "function"}, name);
+  } else {
+    want_listing(schema, {kind == "procedure" ? "procedure" : "function"}, name);
+  }
   return {};
 }
 
-std::vector<std::string> Catalog_view::schema_names() const {
+std::vector<std::string> Catalog_view::schema_names(std::string_view prefix) const {
   std::vector<std::string> out;
   std::set<std::string, Iless> seen;
   for (const auto &l : m_layers) {
     if (!l.catalog) continue;
+    if (!l.catalog->schema_listing().covers("schema", prefix)) {
+      m_wanted.insert(listing_key("", "schema", std::string(prefix)));
+    }
     for (const auto &s : l.catalog->schemas()) {
       if (s.name.empty()) continue;
       if (seen.insert(s.name).second) out.push_back(s.name);
@@ -137,11 +179,17 @@ bool Catalog_view::has_schema(std::string_view name) const {
   for (const auto &l : m_layers) {
     if (l.catalog && l.catalog->find(name) != nullptr) return true;
   }
+  for (const auto &l : m_layers) {
+    if (l.catalog && !l.catalog->schema_listing().covers("schema", name)) {
+      m_wanted.insert(listing_key("", "schema", std::string(name)));
+    }
+  }
   return false;
 }
 
-void Catalog_view::for_each_table(std::string_view schema,
-                                  const std::function<void(const Table_hit &)> &f) const {
+void Catalog_view::for_each_table(std::string_view schema, const std::function<void(const Table_hit &)> &f,
+                                  std::string_view prefix) const {
+  want_listing(schema, {"table", "view"}, prefix);
   std::set<std::string, Iless> seen;
   for (const auto &l : m_layers) {
     for (const Schema *s : schemas_for(l, schema)) {
@@ -156,7 +204,9 @@ void Catalog_view::for_each_table(std::string_view schema,
 }
 
 void Catalog_view::for_each_routine(std::string_view schema,
-                                    const std::function<void(const Routine_hit &)> &f) const {
+                                    const std::function<void(const Routine_hit &)> &f,
+                                    std::string_view prefix) const {
+  want_listing(schema, {"procedure", "function"}, prefix);
   std::set<std::string, Iless> seen;
   for (const auto &l : m_layers) {
     for (const Schema *s : schemas_for(l, schema)) {

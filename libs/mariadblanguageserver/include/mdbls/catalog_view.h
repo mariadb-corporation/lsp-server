@@ -80,21 +80,25 @@ class Catalog_view {
   Routine_hit find_routine(std::string_view schema, std::string_view name,
                            std::string_view kind = {}) const;
 
-  // Schema names, each once, in layer order.
-  std::vector<std::string> schema_names() const;
+  // Schema names, each once, in layer order.  `prefix`: the names wanted
+  // start with it (what completion has typed), which is what a catalog
+  // read in part is asked to list.
+  std::vector<std::string> schema_names(std::string_view prefix = {}) const;
   bool has_schema(std::string_view name) const;
 
   // Each table and view of `schema` ("" for the current one) once, the
-  // earliest layer's.
-  void for_each_table(std::string_view schema,
-                      const std::function<void(const Table_hit &)> &f) const;
+  // earliest layer's; `prefix` as for schema_names.
+  void for_each_table(std::string_view schema, const std::function<void(const Table_hit &)> &f,
+                      std::string_view prefix = {}) const;
   // Each routine of `schema` once.
-  void for_each_routine(std::string_view schema,
-                        const std::function<void(const Routine_hit &)> &f) const;
+  void for_each_routine(std::string_view schema, const std::function<void(const Routine_hit &)> &f,
+                        std::string_view prefix = {}) const;
 
-  // The stubs (see Table::stub) find_table and find_routine have returned:
-  // what a request would have used had their details been read.
-  const std::set<Object_key> &stubs_met() const { return m_stubs; }
+  // What a request would have used had a live catalog read it: the stubs
+  // (see Table::stub) find_table and find_routine returned, the tables
+  // find_table missed in a schema not listed in full, and the listings of
+  // names the calls above met in part (see Listing).
+  const std::set<Object_key> &wanted() const { return m_wanted; }
 
  private:
   Table_hit find_table_in_layers(std::string_view schema, std::string_view name) const;
@@ -102,10 +106,17 @@ class Catalog_view {
   // The schemas of `layer` that `schema` ("" = current) means.
   std::vector<const Schema *> schemas_for(const Catalog_layer &layer,
                                           std::string_view schema) const;
+  // Wants the names of `types` in `schema` ("" = current) starting with
+  // `prefix` from each layer that has not listed them.
+  void want_listing(std::string_view schema, std::initializer_list<const char *> types,
+                    std::string_view prefix) const;
+  // The schema `schema` ("" = current) means in `layer`, when that layer
+  // may hold it without having listed it: its name, else "".
+  std::string unlisted_schema(const Catalog_layer &layer, std::string_view schema) const;
 
   std::vector<Catalog_layer> m_layers;
   std::string m_current;
-  mutable std::set<Object_key> m_stubs;
+  mutable std::set<Object_key> m_wanted;
 };
 
 }  // namespace mdbls
