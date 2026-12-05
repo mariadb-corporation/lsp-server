@@ -304,3 +304,42 @@ TEST(Navigation, signature_help_for_routines) {
 }
 
 }  // namespace mdbls
+
+namespace mdbls {
+
+TEST(Catalog_changes, the_schemas_a_script_changes) {
+  Parser_cache cache;
+  const auto c = catalog_changes(
+      "CREATE TABLE t (id INT);\n"
+      "ALTER TABLE sales.orders ADD COLUMN x INT;\n"
+      "USE crm;\n"
+      "DROP VIEW IF EXISTS v;\n"
+      "INSERT INTO audit.log VALUES (1);\n"
+      "DELIMITER //\n"
+      "CREATE PROCEDURE hr.p() BEGIN SELECT 1; END//\n"
+      "DELIMITER ;\n",
+      Index_options{}, "shop", cache);
+  EXPECT_EQ(c.schemas, (std::vector<std::string>{"shop", "sales", "crm", "hr"}));
+  EXPECT_FALSE(c.schema_list);
+}
+
+TEST(Catalog_changes, creating_or_dropping_a_schema_changes_the_list) {
+  Parser_cache cache;
+  auto c = catalog_changes("CREATE OR REPLACE DATABASE x;", Index_options{}, "", cache);
+  EXPECT_TRUE(c.schema_list);
+  EXPECT_EQ(c.schemas, std::vector<std::string>{"x"});
+  c = catalog_changes("drop schema if exists y", Index_options{}, "", cache);
+  EXPECT_TRUE(c.schema_list);
+  c = catalog_changes("ALTER DATABASE z COMMENT 'c'", Index_options{}, "", cache);
+  EXPECT_FALSE(c.schema_list);
+}
+
+TEST(Catalog_changes, no_ddl_no_changes) {
+  Parser_cache cache;
+  const auto c = catalog_changes("SELECT 1; INSERT INTO t VALUES (1); USE x; SET @a = 1;", Index_options{},
+                                 "shop", cache);
+  EXPECT_TRUE(c.schemas.empty());
+  EXPECT_FALSE(c.schema_list);
+}
+
+}  // namespace mdbls

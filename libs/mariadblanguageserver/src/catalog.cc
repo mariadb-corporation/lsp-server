@@ -291,10 +291,45 @@ void Catalog::for_each_origin(const std::function<void(Origin &)> &f) {
   }
 }
 
-Catalog Catalog::from_schemas(std::vector<Schema> schemas) {
+Catalog Catalog::from_schemas(std::vector<Schema> schemas, Listing listing) {
   Catalog c;
   c.m_schemas = std::move(schemas);
+  c.m_schema_listing = std::move(listing);
   return c;
+}
+
+namespace {
+constexpr std::string_view k_listing_prefix = "list ";
+}  // namespace
+
+Object_key listing_key(std::string schema, std::string_view type, std::string prefix) {
+  return {std::move(schema), std::move(prefix), std::string(k_listing_prefix) + std::string(type)};
+}
+
+bool is_listing(const Object_key &k) { return k.type.starts_with(k_listing_prefix); }
+
+std::string_view listed_type(const Object_key &k) {
+  return is_listing(k) ? std::string_view(k.type).substr(k_listing_prefix.size()) : std::string_view();
+}
+
+bool Listing::covers(std::string_view type, std::string_view name) const {
+  if (!partial) return true;
+  return std::any_of(parts.begin(), parts.end(), [&](const Part &p) {
+    return (p.type.empty() || p.type == type) && istarts_with(name, p.prefix);
+  });
+}
+
+void Listing::add(std::string type, std::string prefix) {
+  if (!partial) return;
+  // Covered already, by a shorter prefix or by every type.
+  for (const auto &p : parts) {
+    if ((p.type.empty() || p.type == type) && istarts_with(prefix, p.prefix)) return;
+  }
+  // What it covers goes.
+  std::erase_if(parts, [&](const Part &p) {
+    return (type.empty() || p.type == type) && istarts_with(p.prefix, prefix);
+  });
+  parts.push_back({std::move(type), std::move(prefix)});
 }
 
 bool Schema::empty() const {

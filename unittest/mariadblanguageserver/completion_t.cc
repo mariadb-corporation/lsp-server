@@ -718,3 +718,68 @@ TEST(Completion, a_snippet_may_carry_the_from_on_a_line_of_its_own) {
 }
 
 }  // namespace mdbls
+
+namespace mdbls {
+
+namespace {
+
+// What completing at the '|' of `sql` wants of a live catalog that knows
+// the schemas shop (only its name) and other (listed, with one table), and
+// not all schema names.
+std::set<Object_key> wanted_at(const std::string &sql, const std::string &current = "shop") {
+  Schema shop;
+  shop.name = "shop";
+  shop.listing.partial = true;
+  Schema other;
+  other.name = "other";
+  other.listing.partial = true;
+  other.listing.add("", "");
+  other.tables.emplace_back().name = "known";
+  Listing schemas;
+  schemas.partial = true;
+  auto catalog = std::make_shared<const Catalog>(Catalog::from_schemas({shop, other}, schemas));
+  std::string text = sql;
+  const size_t bar = text.find('|');
+  text.erase(bar, 1);
+  const auto index = Statement_index::build(text);
+  Catalog_view view;
+  view.add({catalog, Layer_kind::live, current});
+  Parser_cache cache;
+  (void)complete(text, index, static_cast<uint32_t>(bar), view, cache);
+  return view.wanted();
+}
+
+}  // namespace
+
+TEST(Completion_partial_catalog, tables_of_a_schema_not_listed_are_wanted_by_what_is_typed) {
+  const auto w = wanted_at("SELECT * FROM ord|");
+  EXPECT_TRUE(w.count(listing_key("shop", "table", "ord"))) << w.size();
+  EXPECT_TRUE(w.count(listing_key("shop", "view", "ord")));
+  // Not the routines, nor other schemas' objects.
+  for (const auto &k : w) {
+    EXPECT_NE(listed_type(k), "procedure");
+    EXPECT_NE(k.schema, "other");
+  }
+}
+
+TEST(Completion_partial_catalog, a_listed_schema_wants_nothing) {
+  const auto w = wanted_at("SELECT * FROM other.|");
+  for (const auto &k : w) EXPECT_NE(k.schema, "other") << k.type;
+}
+
+TEST(Completion_partial_catalog, a_schema_named_with_a_dot_is_listed) {
+  const auto w = wanted_at("SELECT * FROM sales.|");
+  EXPECT_TRUE(w.count(listing_key("sales", "table", "")));
+}
+
+TEST(Completion_partial_catalog, a_table_in_use_is_read_by_name) {
+  const auto w = wanted_at("SELECT | FROM orders");
+  EXPECT_TRUE(w.count(Object_key{"shop", "orders", "table"}));
+}
+
+TEST(Completion_partial_catalog, nothing_of_a_schema_without_a_current_one) {
+  const auto w = wanted_at("SELECT * FROM ord|", "");
+  for (const auto &k : w) EXPECT_EQ(listed_type(k), "schema") << k.schema << " " << k.type;
+}
+
+}  // namespace mdbls

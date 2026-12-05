@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "mdbls/live_catalog.h"
 
@@ -147,67 +148,102 @@ TEST(Live_catalog_details, a_failure_is_not_asked_for_again) {
   EXPECT_EQ(fetches, 2);
 }
 
-TEST(Live_catalog_details, a_schema_to_fill_is_read_in_the_background) {
+// What the detail fetcher was asked, call by call.
+struct Asked {
   std::mutex mutex;
-  std::vector<std::vector<Object_key>> asked;
-  Live_catalog_options o;
-  o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects, std::string *,
-                        const std::function<bool()> &) -> std::optional<Catalog_details> {
-    {
-      std::lock_guard lock(mutex);
-      asked.push_back(objects);
-    }
-    auto d = table_details(objects);
-    d.fill.push_back("shop");
-    return d;
-  };
-  Live_catalog lc("mariadb://u@h:1", o);
-  ASSERT_TRUE(first_snapshot(lc));
-  EXPECT_TRUE(lc.details({{"shop", "customer", "table"}}, 5s));
-  // orders follows without being asked for, once.
-  for (int i = 0; i < 500 && table(lc.snapshot(), "orders")->stub; ++i) std::this_thread::sleep_for(10ms);
-  EXPECT_FALSE(table(lc.snapshot(), "orders")->stub);
-  std::this_thread::sleep_for(50ms);
-  std::lock_guard lock(mutex);
-  EXPECT_EQ(asked, (std::vector<std::vector<Object_key>>{{{"shop", "customer", "table"}},
-                                                         {{"shop", "orders", "table"}}}));
+  std::vector<std::vector<Object_key>> calls;
+
+  Detail_fetcher fetcher() {
+    return [this](const std::string &, const Catalog *, const std::vector<Object_key> &objects, std::string *,
+                  const std::function<bool()> &) -> std::optional<Catalog_details> {
+      {
+        std::lock_guard lock(mutex);
+        calls.push_back(objects);
+      }
+      return table_details(objects);
+    };
+  }
+  std::vector<std::vector<Object_key>> taken() {
+    std::lock_guard lock(mutex);
+    return std::exchange(calls, {});
+  }
+};
+
+void wait_for_attempts(const Live_catalog &lc, uint64_t n) {
+  for (int i = 0; i < 500 && lc.attempts() < n; ++i) std::this_thread::sleep_for(10ms);
 }
 
-TEST(Live_catalog_details, a_failed_fill_does_not_keep_a_request_from_asking) {
-  std::mutex mutex;
-  std::vector<std::vector<Object_key>> asked;
+TEST(Live_catalog_details, a_reading_reads_again_only_what_was_read) {
+  Asked asked;
   Live_catalog_options o;
   o.fetch = stub_reading;
-  o.fetch_details = [&](const std::string &, const Catalog *, const std::vector<Object_key> &objects,
-                        std::string *error, const std::function<bool()> &) -> std::optional<Catalog_details> {
-    size_t n;
-    {
-      std::lock_guard lock(mutex);
-      asked.push_back(objects);
-      n = asked.size();
-    }
-    // The background batch (the second call) fails.
-    if (n == 2) {
-      *error = "timed out";
-      return std::nullopt;
-    }
-    auto d = table_details(objects);
-    d.fill.push_back("shop");
-    return d;
-  };
+  o.fetch_details = asked.fetcher();
   Live_catalog lc("mariadb://u@h:1", o);
   ASSERT_TRUE(first_snapshot(lc));
   EXPECT_TRUE(lc.details({{"shop", "customer", "table"}}, 5s));
+  asked.taken();
+
+  lc.refresh();
+  wait_for_attempts(lc, 2);
+  // Read again before the new snapshot went out; orders, never read, not.
+  EXPECT_EQ(asked.taken(), (std::vector<std::vector<Object_key>>{{{"shop", "customer", "table"}}}));
+  EXPECT_FALSE(table(lc.snapshot(), "customer")->stub);
+  EXPECT_TRUE(table(lc.snapshot(), "orders")->stub);
+}
+
+TEST(Live_catalog_details, a_refresh_of_some_schemas_reads_again_what_was_read_of_them) {
+  Asked asked;
+  Live_catalog_options o;
+  o.fetch = stub_reading;
+  o.fetch_details = asked.fetcher();
+  Live_catalog lc("mariadb://u@h:1", o);
+  ASSERT_TRUE(first_snapshot(lc));
+  EXPECT_TRUE(lc.details({{"shop", "customer", "table"}}, 5s));
+  asked.taken();
+  const auto before = lc.snapshot();
+
+  // Another schema: nothing of it was read.
+  lc.refresh_schemas({"other"}, false);
+  for (int i = 0; i < 500 && lc.snapshot() == before; ++i) std::this_thread::sleep_for(10ms);
+  EXPECT_TRUE(asked.taken().empty());
+
+  const auto after_other = lc.snapshot();
+  lc.refresh_schemas({"SHOP"}, false);
+  for (int i = 0; i < 500 && lc.snapshot() == after_other; ++i) std::this_thread::sleep_for(10ms);
+  EXPECT_EQ(asked.taken(), (std::vector<std::vector<Object_key>>{{{"shop", "customer", "table"}}}));
+  EXPECT_FALSE(table(lc.snapshot(), "customer")->stub);
+  // The schema was forgotten first: what was not read again is not known.
+  EXPECT_EQ(table(lc.snapshot(), "orders"), nullptr);
+  EXPECT_EQ(lc.attempts(), 1u);  // no reading
+}
+
+TEST(Live_catalog_details, a_schema_in_use_is_listed_up_front) {
+  Asked asked;
+  Live_catalog_options o;
+  // A schema of which only the name is known.
+  o.fetch = [](const std::string &, std::string *, bool *, const std::function<bool()> &) {
+    Schema s;
+    s.name = "sales";
+    s.listing.partial = true;
+    Live_snapshot snap;
+    snap.catalog = std::make_shared<const Catalog>(Catalog::from_schemas({s}));
+    return std::optional<Live_snapshot>(snap);
+  };
+  o.fetch_details = asked.fetcher();
+  Live_catalog lc("mariadb://u@h:1", o);
+  ASSERT_TRUE(first_snapshot(lc));
+  lc.use_schema("sales");
+  lc.use_schema("sales");  // once
   for (int i = 0; i < 500; ++i) {
     {
-      std::lock_guard lock(mutex);
-      if (asked.size() >= 2) break;
+      std::lock_guard lock(asked.mutex);
+      if (!asked.calls.empty()) break;
     }
     std::this_thread::sleep_for(10ms);
   }
-  EXPECT_TRUE(lc.details({{"shop", "orders", "table"}}, 5s));
-  EXPECT_FALSE(table(lc.snapshot(), "orders")->stub);
+  std::this_thread::sleep_for(50ms);
+  EXPECT_EQ(asked.taken(), (std::vector<std::vector<Object_key>>{
+                               {listing_key("sales", "table", ""), listing_key("sales", "view", "")}}));
 }
 
 TEST(Live_catalog_details, what_the_fetcher_did_not_describe_is_not_asked_for_again) {

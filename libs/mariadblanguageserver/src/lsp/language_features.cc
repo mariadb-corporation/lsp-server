@@ -18,6 +18,7 @@
 #include "lsp/language_features.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -304,14 +305,15 @@ void write_text_edits(Json_writer &w, const Snapshot &s, const std::vector<Text_
   w.EndArray();
 }
 
-// True when `view` met stubs a later pass can have read: they go into
-// `pass.wanted` and the request writes nothing this time.
+// True when `view` wants what a later pass can have read, not asked for
+// before: it goes into `pass.wanted` and the request writes nothing this
+// time.
 bool wants_details(const Catalog_sources &c, const Catalog_view &view, Details_pass &pass) {
-  if (pass.final || view.stubs_met().empty() || !c.live_source || !c.live_source->fetches_details()) {
-    return false;
-  }
-  pass.wanted = view.stubs_met();
-  return true;
+  if (pass.final || !c.live_source || !c.live_source->fetches_details()) return false;
+  pass.wanted.clear();
+  std::set_difference(view.wanted().begin(), view.wanted().end(), pass.asked.begin(), pass.asked.end(),
+                      std::inserter(pass.wanted, pass.wanted.end()));
+  return !pass.wanted.empty();
 }
 
 }  // namespace
@@ -378,8 +380,14 @@ void completion(Json_writer &w, const Snapshot &s, Position pos, const Catalog_s
   const Catalog_view view = catalog_view(s, c, offset);
   auto list = complete(*s.text, *s.index, offset, view, cache, options);
   if (wants_details(c, view, pass)) return;
-  // Asked again as the user types: the details may be there by then.
-  if (!view.stubs_met().empty() && !pass.read) list.incomplete = true;
+  // Asked again as the user types: the details may be there by then, and
+  // names not listed (more than a page) are asked for by what is typed.
+  const auto &wanted = view.wanted();
+  if ((!wanted.empty() && !pass.read) || std::any_of(wanted.begin(), wanted.end(), [](const Object_key &k) {
+        return is_listing(k);
+      })) {
+    list.incomplete = true;
+  }
   w.StartObject();
   w.Key("isIncomplete");
   w.Bool(list.incomplete);
