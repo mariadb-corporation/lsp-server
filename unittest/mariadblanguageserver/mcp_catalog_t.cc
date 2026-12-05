@@ -352,6 +352,25 @@ TEST(Mcp_catalog, a_schema_refused_with_all_is_no_fallback) {
   EXPECT_FALSE(state.no_all_types);
 }
 
+TEST(Mcp_catalog, a_failure_that_may_pass_after_a_refusal_of_all_stands) {
+  Fake_server server;
+  server.all_types = false;
+  server.fail_on = "db.list_objects store table limit=1001";
+  server.permanent = false;  // a lost connection
+  mdbls::Mcp_connection_state state;
+  Mcp_catalog_options options;
+  options.state = &state;
+  auto catalog = reading(server, options);
+  options.catalog = catalog.get();
+  std::string error;
+  bool permanent = true;
+  EXPECT_FALSE(mdbls::fetch_mcp_details(server.caller(), {listing_key("store", "table", "")}, &error,
+                                        &permanent, options));
+  EXPECT_EQ(error, "db.list_objects: no such thing");
+  EXPECT_FALSE(permanent);
+  EXPECT_FALSE(state.no_all_types);  // asked again next time
+}
+
 TEST(Mcp_catalog, a_listing_by_prefix_covers_that_prefix) {
   Fake_server server;
   Mcp_catalog_options options;

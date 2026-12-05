@@ -248,8 +248,9 @@ struct Reading {
         const std::string refused = error;
         Listed_names first;
         if (!list_objects(schema, left.begin()->c_str(), prefix, first)) {
-          error = refused;
-          permanent = true;
+          // Refused too: the schema is what the tool refuses.  A failure
+          // that may pass says nothing either way and stands as it is.
+          if (permanent) error = refused;
           return false;
         }
         no_all_types();
