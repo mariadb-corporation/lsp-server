@@ -52,6 +52,7 @@
 #include "mdbls/keywords.h"
 #include "mdbls/live_catalog.h"
 #include "mdbls/mcp_catalog.h"
+#include "mdbls/navigation.h"
 #include "mdbls/workspace_catalog.h"
 #include "mdbls/lsp/transport.h"
 #include "mdbls/outline.h"
@@ -1053,6 +1054,7 @@ struct Server::Impl {
       d->explicit_connection = true;
       if (c->IsString() && c->GetStringLength() > 0) {
         d->live = live_catalog(std::string(c->GetString(), c->GetStringLength()));
+        use_live_schema(*d);
       } else {
         d->live.reset();
       }
@@ -1139,9 +1141,8 @@ struct Server::Impl {
     o.secrets = secrets;
     if (options.mcp) {
       // Both run on the catalog's thread.
-      auto state = std::make_shared<Mcp_connection_state>();
-      o.fetch = mcp_fetcher(state);
-      o.fetch_details = mcp_detail_fetcher(state);
+      o.fetch = mcp_fetcher();
+      o.fetch_details = mcp_detail_fetcher();
     }
     o.refresh_interval = live_interval;
     o.log = [this](const std::string &line) { log(line); };
@@ -1194,29 +1195,22 @@ struct Server::Impl {
     };
   }
 
-  static Mcp_catalog_options mcp_options(const std::shared_ptr<Mcp_connection_state> &state,
-                                         const std::function<bool()> &cancelled) {
-    Mcp_catalog_options mo;
-    mo.cancelled = cancelled;
-    mo.state = state.get();
-    return mo;
-  }
-
-  Catalog_fetcher mcp_fetcher(std::shared_ptr<Mcp_connection_state> state) {
-    return [this, state](const std::string &uri, std::string *error, bool *permanent,
-                         const std::function<bool()> &cancelled) {
-      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent,
-                               mcp_options(state, cancelled));
+  Catalog_fetcher mcp_fetcher() {
+    return [this](const std::string &uri, std::string *error, bool *permanent,
+                  const std::function<bool()> &cancelled) {
+      Mcp_catalog_options mo;
+      mo.cancelled = cancelled;
+      return fetch_mcp_catalog(mcp_tool_caller(uri, cancelled), error, permanent, mo);
     };
   }
 
   // Reads the details of stubs through the client, as mcp_fetcher reads
   // the rest.
-  Detail_fetcher mcp_detail_fetcher(std::shared_ptr<Mcp_connection_state> state) {
-    return [this, state](const std::string &uri, const Catalog *catalog,
-                         const std::vector<Object_key> &objects, std::string *error,
-                         const std::function<bool()> &cancelled) {
-      Mcp_catalog_options mo = mcp_options(state, cancelled);
+  Detail_fetcher mcp_detail_fetcher() {
+    return [this](const std::string &uri, const Catalog *catalog, const std::vector<Object_key> &objects,
+                  std::string *error, const std::function<bool()> &cancelled) {
+      Mcp_catalog_options mo;
+      mo.cancelled = cancelled;
       mo.catalog = catalog;
       bool permanent = false;
       return fetch_mcp_details(mcp_tool_caller(uri, cancelled), objects, error, &permanent, mo);
@@ -1251,6 +1245,7 @@ struct Server::Impl {
       Index_options o = d->doc.options();
       apply_server_options(*d, o);
       set_options(*d, o, true);
+      use_live_schema(*d);
     }
   }
 
@@ -1311,7 +1306,10 @@ struct Server::Impl {
     std::shared_ptr<Live_catalog> now;
     if (moved && !default_connection.empty()) now = live_catalog(default_connection);
     for (auto &[uri, d] : documents) {
-      if (moved && !d->explicit_connection) d->live = now;
+      if (moved && !d->explicit_connection) {
+        d->live = now;
+        use_live_schema(*d);
+      }
       Index_options o = d->doc.options();
       if (!d->explicit_delimiter) o.delimiter = options.defaults.delimiter;
       apply_server_options(*d, o);
@@ -1319,10 +1317,37 @@ struct Server::Impl {
     }
   }
 
+  // mariadb/refreshCatalog: the catalog files, and the document's
+  // connection (all connections without a document).  With `sql`, the
+  // script a run executed, a connection read in part reads again only
+  // what had been read of the schemas it changed (currentSchema: the one
+  // in use before its first USE).
   void on_refresh_catalog(const std::string &id, const Json &params) {
     rebuild_workspace();
     if (Open_document *d = document(params)) {
-      if (d->live) d->live->refresh();
+      const auto sql = string_at(params, {"sql"});
+      if (d->live && sql && d->live->fetches_details()) {
+        std::string initial = string_at(params, {"currentSchema"}).value_or("");
+        if (initial.empty()) initial = live_schema(*d);
+        // Before the requests after it, which should see what the run changed.
+        request_pool->submit(k_priority_request,
+                             [this, lc = d->live, sql = *sql, initial = std::move(initial),
+                              o = d->doc.options()](Parser_cache &cache) {
+                               const auto changes = catalog_changes(sql, o, initial, cache);
+                               if (changes.unknown) {
+                                 // A routine, a prepared statement, a file or a
+                                 // block ran: anything may have changed.
+                                 log("refresh " + lc->normalized_uri() + ": a reading");
+                                 return lc->refresh();
+                               }
+                               log("refresh " + lc->normalized_uri() + ": " +
+                                   std::to_string(changes.schemas.size()) + " schemas" +
+                                   (changes.schema_list ? ", the schema list" : ""));
+                               lc->refresh_schemas(changes.schemas, changes.schema_list);
+                             });
+      } else if (d->live) {
+        d->live->refresh();
+      }
     } else {
       for (auto &[key, lc] : live) lc->refresh();
     }
@@ -1403,38 +1428,46 @@ struct Server::Impl {
     });
   }
 
-  // A position request whose answer may need the details of live stubs:
-  // `f(w, snapshot, pos, sources, cache, pass)` runs as Details_pass says.
-  // Between the passes no thread waits: the request is parked until the
-  // live catalog has read the details or k_details_wait has passed.
+  // A position request whose answer may need what the live catalog has
+  // not read: `f(w, snapshot, pos, sources, cache, pass)` runs as
+  // Details_pass says.  Between the passes no thread waits: the request is
+  // parked until the live catalog has read what the pass wanted, or until
+  // k_details_wait has passed since the first one.
   template <typename F>
   void detail_request(const std::string &id, Open_document *d, const Json &params, F f) {
     const auto pos = position_of(member(params, "position"));
     if (d == nullptr || !pos) return reply_error(id, k_invalid_params, "position expected");
-    detail_pass(id, sources(*d), *pos, std::move(f), Details_pass{});
+    detail_pass(id, sources(*d), *pos, std::move(f), Details_pass{}, Clock::now() + k_details_wait);
   }
 
   template <typename F>
-  void detail_pass(const std::string &id, Request_sources src, Position pos, F f, Details_pass pass) {
-    run_request(id, [this, id, src = std::move(src), pos, f = std::move(f), pass = std::move(pass)](
-                        Json_writer &w, Parser_cache &cache) mutable {
+  void detail_pass(const std::string &id, Request_sources src, Position pos, F f, Details_pass pass,
+                   Clock::time_point deadline) {
+    run_request(id, [this, id, src = std::move(src), pos, f = std::move(f), pass = std::move(pass),
+                     deadline](Json_writer &w, Parser_cache &cache) mutable {
       src.catalogs.document = document_outline(src.snapshot, src.outline, false);
       f(w, *src.snapshot, pos, src.catalogs, cache, pass);
       if (pass.wanted.empty()) return true;
       // Parked by the loop thread, which owns the timers and submits the
-      // final pass: a job never submits to its own pool.
-      inbox->post([this, id, src = std::move(src), pos, f = std::move(f),
-                   wanted = std::move(pass.wanted)]() mutable {
+      // next pass: a job never submits to its own pool.
+      inbox->post([this, id, src = std::move(src), pos, f = std::move(f), pass = std::move(pass),
+                   deadline]() mutable {
         const auto catalog = src.catalogs.live_source;
-        // The final pass, run once: by the details or by the timer,
-        // whichever comes first.  Loop thread only.
+        const auto wanted = pass.wanted;
+        // The next pass, run once: by the catalog or by the timer,
+        // whichever comes first; final after the last round or the time.
+        // Loop thread only.
         auto resume = std::make_shared<std::function<void(bool)>>(
-            [this, id, src = std::move(src), pos, f = std::move(f)](bool read) mutable {
+            [this, id, src = std::move(src), pos, f = std::move(f), pass = std::move(pass),
+             deadline](bool read) mutable {
               src.catalogs.live = src.catalogs.live_source->snapshot();
-              Details_pass last;
-              last.final = true;
-              last.read = read;
-              detail_pass(id, std::move(src), pos, std::move(f), std::move(last));
+              Details_pass next;
+              next.round = pass.round + 1;
+              next.read = read;
+              next.final = !read || next.round >= k_detail_rounds || Clock::now() >= deadline;
+              next.asked = std::move(pass.asked);
+              next.asked.insert(pass.wanted.begin(), pass.wanted.end());
+              detail_pass(id, std::move(src), pos, std::move(f), std::move(next), deadline);
             });
         const auto finish = [](const std::shared_ptr<std::function<void(bool)>> &r, bool read) {
           if (!*r) return;
@@ -1451,7 +1484,9 @@ struct Server::Impl {
               });
             });
         if (!asked) return finish(resume, false);
-        after(k_details_wait, [finish, resume] { finish(resume, false); });
+        const auto left = std::max(Clock::duration::zero(), deadline - Clock::now());
+        after(std::chrono::duration_cast<std::chrono::milliseconds>(left),
+              [finish, resume] { finish(resume, false); });
       });
       return false;
     });
@@ -1930,6 +1965,21 @@ struct Server::Impl {
       d.outline->schema = schema;
     }
     invalidate_outline(d);
+    use_live_schema(d);
+  }
+
+  // The schema the document works in, listed up front on a connection read
+  // in part: the client's, else the connection's DATABASE().
+  static void use_live_schema(const Open_document &d) {
+    if (d.live) d.live->use_schema(live_schema(d));
+  }
+
+  // The schema a document with a connection works in: the client's, else
+  // the connection's DATABASE().
+  static std::string live_schema(const Open_document &d) {
+    if (!d.schema_hint.empty()) return d.schema_hint;
+    const auto snap = d.live->snapshot();
+    return snap ? snap->server.current_schema : std::string();
   }
 
   // Keeps include_texts to the open documents that open documents include,

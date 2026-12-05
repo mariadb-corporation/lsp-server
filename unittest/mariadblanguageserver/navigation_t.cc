@@ -304,3 +304,62 @@ TEST(Navigation, signature_help_for_routines) {
 }
 
 }  // namespace mdbls
+
+namespace mdbls {
+
+TEST(Catalog_changes, the_schemas_a_script_changes) {
+  Parser_cache cache;
+  const auto c = catalog_changes(
+      "CREATE TABLE t (id INT);\n"
+      "ALTER TABLE sales.orders ADD COLUMN x INT;\n"
+      "USE crm;\n"
+      "DROP VIEW IF EXISTS v;\n"
+      "INSERT INTO audit.log VALUES (1);\n"
+      "DELIMITER //\n"
+      "CREATE PROCEDURE hr.p() BEGIN SELECT 1; END//\n"
+      "DELIMITER ;\n",
+      Index_options{}, "shop", cache);
+  EXPECT_EQ(c.schemas, (std::vector<std::string>{"shop", "sales", "crm", "hr"}));
+  EXPECT_FALSE(c.schema_list);
+}
+
+TEST(Catalog_changes, creating_or_dropping_a_schema_changes_the_list) {
+  Parser_cache cache;
+  auto c = catalog_changes("CREATE OR REPLACE DATABASE x;", Index_options{}, "", cache);
+  EXPECT_TRUE(c.schema_list);
+  EXPECT_EQ(c.schemas, std::vector<std::string>{"x"});
+  c = catalog_changes("drop schema if exists y", Index_options{}, "", cache);
+  EXPECT_TRUE(c.schema_list);
+  c = catalog_changes("ALTER DATABASE z COMMENT 'c'", Index_options{}, "", cache);
+  EXPECT_FALSE(c.schema_list);
+  // Past comments, as a dump writes them.
+  c = catalog_changes("/* a dump */ -- of x\nCREATE DATABASE /*!32312 IF NOT EXISTS*/ x;", Index_options{}, "", cache);
+  EXPECT_TRUE(c.schema_list);
+}
+
+TEST(Catalog_changes, no_ddl_no_changes) {
+  Parser_cache cache;
+  const auto c = catalog_changes("SELECT 1; INSERT INTO t VALUES (1); USE x; SET @a = 1;", Index_options{},
+                                 "shop", cache);
+  EXPECT_TRUE(c.schemas.empty());
+  EXPECT_FALSE(c.schema_list);
+  EXPECT_FALSE(c.unknown);
+}
+
+TEST(Catalog_changes, statements_that_run_others_may_change_anything) {
+  Parser_cache cache;
+  for (const char *sql : {"CALL migrate();", "/* go */ EXECUTE IMMEDIATE 'CREATE TABLE store.t2 (id INT)';",
+                          "PREPARE s FROM 'DROP TABLE t';", "SOURCE schema.sql;", "\\. schema.sql",
+                          "BEGIN NOT ATOMIC CREATE TABLE t (id INT); END;",
+                          "IF @a THEN DROP TABLE t; END IF;",
+                          "SET STATEMENT max_statement_time=60 FOR ALTER TABLE t ADD c INT;"}) {
+    EXPECT_TRUE(catalog_changes(sql, Index_options{}, "shop", cache).unknown) << sql;
+  }
+  // A transaction is no block, and a routine created is not run.
+  for (const char *sql : {"BEGIN; INSERT INTO t VALUES (1); COMMIT;", "BEGIN WORK; COMMIT;", "START TRANSACTION;",
+                          "CREATE PROCEDURE p() CALL q();", "SELECT 1; CREATE TABLE t (id INT);"}) {
+    EXPECT_FALSE(catalog_changes(sql, Index_options{}, "shop", cache).unknown) << sql;
+  }
+}
+
+}  // namespace mdbls

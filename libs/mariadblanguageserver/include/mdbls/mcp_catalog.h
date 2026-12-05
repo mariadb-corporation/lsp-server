@@ -45,57 +45,43 @@ struct Tool_failure {
 using Tool_caller = std::function<std::optional<Tool_failure>(
     std::string_view tool, const std::string &arguments_json, rapidjson::Document *result)>;
 
-// What the calls of one connection learn for those after them.  Used on
-// the live catalog's thread only.
-struct Mcp_connection_state {
-  // A db.get_schema_columns call failed for good: an MCP server or client
-  // without the tool.  Tables and views are then read one
-  // db.get_object_details call each.  Cleared by the next reading.
-  bool no_schema_columns = false;
-};
-
 struct Mcp_catalog_options {
   // Asked between tool calls: true gives up the reading.
   std::function<bool()> cancelled;
-  // Kept across the readings and detail calls of one connection; may be
-  // null.
-  Mcp_connection_state *state = nullptr;
-  // fetch_mcp_details: the catalog the stubs are of, which tells how many
-  // tables and views each schema has; null reads them by name.
+  // fetch_mcp_details: the catalog the objects are wanted for; null when
+  // there is none yet.
   const Catalog *catalog = nullptr;
 };
 
-// The most tables and views one db.get_schema_columns call describes: a
-// schema with no more is read whole when one of them is needed; a bigger
-// one by name, at most this many at a time, the rest in the background.
+// The most tables and views one db.get_schema_columns call describes.
 constexpr size_t k_schema_columns_page = 100;
+// The most names one listing (db.list_schemas, db.list_objects) reads; it
+// asks for one more, which tells whether there are more.
+constexpr size_t k_list_page = 1000;
 
-// Reads the server's sql_mode, version and current schema (db.execute_sql),
-// its schemas (db.list_schemas), each schema's tables and views
-// (db.list_objects), and, for the user schemas, the names of their
-// routines, triggers, events and sequences.  The tables, views and routines
-// of the user schemas are stubs (Table::stub): their details take a call
-// each, made when a request first needs them (fetch_mcp_details).  System
-// schemas list their tables and views by name only.  performance_schema is
-// left out, as the direct reader leaves it out.  nullopt, with `error` and
-// `permanent` set, on the first call that fails.  Clears `options.state`
-// when it succeeds.
+// Reads the server's sql_mode, version and current schema (db.execute_sql)
+// and the names of its schemas, a page of k_list_page (db.list_schemas):
+// two calls.  No schema's objects are listed (Schema::listing is partial
+// with no parts); more than a page of schemas leaves the schema listing
+// partial too.  What a request needs is read later (fetch_mcp_details).
+// nullopt, with `error` and `permanent` set, on the first call that fails.
 std::optional<Live_snapshot> fetch_mcp_catalog(const Tool_caller &call, std::string *error,
                                                bool *permanent,
                                                const Mcp_catalog_options &options = {});
 
-// The details of stubs: a table's columns, primary and unique keys and its
-// own foreign keys; a view's columns; a routine's parameters and return
-// type.
+// What a request wants (see Object_key):
 //
-// Tables and views come from db.get_schema_columns, per schema: the whole
-// schema, in pages of k_schema_columns_page, when `options.catalog` holds
-// no more objects in it than that; otherwise those asked for by name, with
-// the schema named in Catalog_details::fill so the rest is read in the
-// background.  Without the tool (a call fails for good; noted in
-// `options.state`), and for routines, one db.get_object_details call each,
-// which also lists the foreign keys of other tables that point at a table
-// (Catalog_details::incoming).
+// Listings (listing_key): of schemas, a page of db.list_schemas by
+// name_prefix; of a schema's objects, a page of db.list_objects by
+// name_prefix, every type in one call (object_type "all").
+//
+// Details: a table's columns, primary and unique keys and its own foreign
+// keys, and a view's columns, from db.get_schema_columns by name, per
+// schema, at most k_schema_columns_page a call, also those the catalog
+// does not list (a name not there is just not described); a routine's
+// parameters and return type, one db.get_object_details call each.  A
+// schema `options.catalog` does not hold that a tool refuses for good is
+// taken as not there: nothing of it is described, and the rest is read.
 std::optional<Catalog_details> fetch_mcp_details(const Tool_caller &call,
                                                 const std::vector<Object_key> &objects,
                                                 std::string *error, bool *permanent,

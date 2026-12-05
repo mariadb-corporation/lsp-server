@@ -86,22 +86,40 @@ using Catalog_fetcher = std::function<std::optional<Live_snapshot>(
     const std::string &uri, std::string *error, bool *permanent,
     const std::function<bool()> &cancelled)>;
 
-// The details of stubs (Table::stub) read for a request.
+// Names a live catalog read in part listed for a request (listing_key):
+// those of `type` in `schema` starting with `prefix`.
+struct Listed_names {
+  std::string schema;  // "" for the server's schemas
+  std::string type;    // as listing_key's; "" for every object type
+  std::string prefix;
+  bool complete = false;  // all such names are here, not a page of them
+  struct Name {
+    std::string name;
+    std::string type;  // the object's (table, view, ...); "schema"
+    std::string comment;
+  };
+  std::vector<Name> names;
+};
+
+// What a live catalog read in part read for a request: the details of
+// stubs (Table::stub) and of tables and views asked for by name, and
+// listings of names.
 struct Catalog_details {
   std::vector<std::pair<std::string, Table>> tables;  // schema, table
   std::vector<std::pair<std::string, View>> views;
   std::vector<std::pair<std::string, Routine>> routines;
-  // Foreign keys of other tables that point at a table read: the schema and
-  // table they belong to.  Kept on those tables while they are stubs, so a
-  // table related to one in use is known as related before it is read.
-  std::vector<std::tuple<std::string, std::string, Foreign_key>> incoming;
-  // Schemas whose other stub tables and views are worth reading too, in
-  // the background, when nothing else waits.
-  std::vector<std::string> fill;
+  std::vector<Listed_names> listed;
 };
 
-// `catalog` with the stubs `details` describes filled in.
+// `catalog` with what `details` read: names listed come in as stubs (a
+// complete listing also drops what it no longer lists), and the details of
+// tables, views and routines fill in their stubs or come in whole.
 std::shared_ptr<const Catalog> apply_details(const Catalog &catalog, const Catalog_details &details);
+
+// Whether `catalog` still lacks what `o` asks for: a stub's details, a
+// table or view by name that a listing has not ruled out, or names it has
+// not listed.
+bool still_wanted(const Catalog &catalog, const Object_key &o);
 
 // Reads the details of stubs of `catalog` (the current snapshot's, may be
 // null); as Catalog_fetcher.
@@ -130,6 +148,12 @@ struct Live_catalog_options {
 // interval, and again with back-off after a failure.  Requests never wait
 // for it; they use the last snapshot.
 //
+// With a detail fetcher (--mcp) a reading reads little (see
+// fetch_mcp_catalog) and the rest comes as requests want it
+// (request_details).  What was read since a reading is read again by the
+// next one, before its snapshot goes out, and nothing else:
+// refresh_schemas() does that for some schemas only.
+//
 // The password is read from the secret store on every attempt, so one
 // stored or changed meanwhile is used by the next.  A URI holding a
 // password is refused.  When the server refuses the login, the store is
@@ -138,9 +162,6 @@ struct Live_catalog_options {
 // lock the account, max_password_errors), only on refresh().
 class Live_catalog {
  public:
-  // The most stubs one background fill asks the detail fetcher for.
-  static constexpr size_t k_fill_batch = 100;
-
   // `on_update` runs on the background thread after each attempt, success
   // or not.
   Live_catalog(std::string uri, Live_catalog_options options,
@@ -155,16 +176,23 @@ class Live_catalog {
 
   void refresh();
 
-  // Has the details of `objects` (stubs of the snapshot) read on the
-  // catalog's thread and calls `done` there once they are in snapshot(),
-  // failed or were not needed, or the catalog is going away.  False, and
+  // Reads what the schemas `schemas` (any case) held again, and with
+  // `schema_list` the schema names: only what had been read of them.  For
+  // a catalog read in part (a detail fetcher); a full refresh() otherwise.
+  void refresh_schemas(const std::vector<std::string> &schemas, bool schema_list);
+
+  // Has what `objects` ask for (see Object_key) read on the catalog's
+  // thread and calls `done` there once it is in snapshot(), failed or was
+  // not needed, or the catalog is going away; at once, on the calling
+  // thread, when the snapshot has it all or it failed already.  False, and
   // `done` is never called, when there is no detail fetcher or nothing to
-  // ask.  Objects that failed, or that the fetcher did not describe, are
-  // not asked for again until the catalog is read again.  The stub tables
-  // and views of the schemas the details name to fill
-  // (Catalog_details::fill) are read after, k_fill_batch at a time, while
-  // nothing else waits, until the next reading.
+  // ask.  What
+  // failed, or what the answer did not give (a truncated listing, a name
+  // not there), is not asked for again until the catalog is read again.
   bool request_details(const std::set<Object_key> &objects, std::function<void()> done);
+  // A document works in `schema`: its tables and views are listed now,
+  // and again by each reading.
+  void use_schema(const std::string &schema);
   // request_details(), waiting up to `wait`: true when the details came in
   // time, false when they come later, not at all, or cannot be asked for.
   bool details(const std::set<Object_key> &objects, std::chrono::milliseconds wait);
@@ -190,11 +218,23 @@ class Live_catalog {
     std::function<void()> done;
   };
   void read_details(std::vector<Detail_request> requests);
-  // Reads `wanted` (stubs not failed), into the snapshot; `background`
-  // for a batch of the fill, which nobody waits for.
-  void fetch_details(const std::set<Object_key> &wanted, bool background = false);
-  // The next stubs to fill, of one schema; taken out of m_fill.
-  std::set<Object_key> next_fill();
+  // Reads what `wanted` asks for (not failed), into the snapshot.
+  void fetch_details(const std::set<Object_key> &wanted);
+  // `catalog` with `keys` read again (those still wanted there), the
+  // listings of all names first, then those by prefix, then details; the
+  // keys read go into m_read.
+  std::shared_ptr<const Catalog> reread(std::shared_ptr<const Catalog> catalog,
+                                        const std::set<Object_key> &keys);
+  struct Refresh_scope {
+    std::vector<std::string> schemas;
+    bool schema_list = false;
+  };
+  // refresh_schemas(), on the catalog's thread.
+  void reread_schemas(const Refresh_scope &scope);
+  // What of `keys` `catalog` still lacks, read; nullopt (logged as
+  // `what`) when nothing was left to read or the fetcher failed.
+  std::optional<Catalog_details> fetch(const Catalog &catalog, std::set<Object_key> &keys,
+                                       const char *what);
 
   const std::string m_uri;
   std::string m_normalized;
@@ -210,7 +250,9 @@ class Live_catalog {
   Secret_store_options m_secrets;   // m_options.secrets until set
   std::vector<Detail_request> m_detail_requests;
   std::set<Object_key> m_details_failed;  // since the last reading
-  std::set<Object_key> m_fill;            // read when nothing else waits
+  std::set<Object_key> m_read;            // asked for and read since then
+  std::set<std::string> m_in_use;         // use_schema()
+  std::optional<Refresh_scope> m_scope;   // refresh_schemas() to do
   std::shared_ptr<const Live_snapshot> m_snapshot;
   std::string m_error;
   uint64_t m_attempts = 0;

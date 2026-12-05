@@ -84,9 +84,9 @@ completions snippets (`CONCAT($0)`).
 | `mariadb/documentContext` | client to server, notification | `{textDocument: {uri}, sqlMode?, serverVersion?, delimiter?, currentSchema?, connection?}`, sent after `didOpen` (before it, the message is ignored). A change of `sqlMode`, `serverVersion` or `delimiter` indexes and checks the document again. `connection` is a connection URI (`null` or `""` drops it): the document then sees that server's catalog, and its `sql_mode` and version unless the client set them in this message. `currentSchema` is the schema unqualified names belong to before the document's first `USE`. |
 | `mariadb/viewport` | client to server, notification | `{textDocument: {uri}, range}`: the visible lines; their statements are checked first |
 | `mariadb/outline` | client to server, request | `{textDocument: {uri}}`; the result is the outline JSON of [outline-format.md](outline-format.md), with `file` set to the URI |
-| `mariadb/refreshCatalog` | client to server, request | `{textDocument?: {uri}}`: reads the workspace catalog again, and the catalog of the document's connection (of every connection without `textDocument`), in the background; the result is `null` at once |
+| `mariadb/refreshCatalog` | client to server, request | `{textDocument?: {uri}, sql?: string, currentSchema?: string}`: reads the workspace catalog again, and the catalog of the document's connection (of every connection without `textDocument`), in the background; the result is `null` at once. `sql` is a script just run on that connection: in [MCP mode](#mcp-mode) only what had been read of the schemas it changes is read again (`currentSchema`: the schema in use before its first `USE`, else the document's). Servers before it ignore `sql` and `currentSchema` and read the whole catalog |
 | `mariadb/parseProgress` | server to client, notification | `{uri, version, checked, total, done}` while a large document is checked |
-| `mariadb/dbCall` | server to client, request | `--mcp` only: `{connection, tool, arguments}`, a call of one `db.*` tool of MariaDB Shell's MCP server on the connection URI; the result is the tool's result as the client decoded it, or an error whose `data.permanent` says another call would fail alike (a client or MCP server without the tool). A permanent failure of `db.get_schema_columns` makes the server read tables and views with `db.get_object_details` instead. See [MCP mode](#mcp-mode) |
+| `mariadb/dbCall` | server to client, request | `--mcp` only: `{connection, tool, arguments}`, a call of one `db.*` tool of MariaDB Shell's MCP server on the connection URI; the result is the tool's result as the client decoded it, or an error whose `data.permanent` says another call would fail alike (a schema or connection the tool refuses). See [MCP mode](#mcp-mode) |
 | `window/showMessage` | server to client | a connection that cannot be used ("connection not configured", a failed login, an SSH URI outside MCP mode, a URI holding a password), once per connection and message until it is read; a `connection` that is not a URI, which is refused (and never shown as given, since it may hold a password) |
 
 When the client announces `window.workDoneProgress`, a large document's check is also
@@ -433,11 +433,11 @@ Each connection has a thread of its own. It connects (5 s connect and 30 s read
 timeouts, TLS when the server offers it, the URI's `ssl-mode`, `ssl-ca`, `ssl-cert`,
 `ssl-key`), makes the session read-only, reads `@@sql_mode`, `VERSION()` and
 `DATABASE()`, then schemas, tables, columns, indexes, foreign keys, views, routines
-with parameters, triggers and events from `information_schema` (not
-`performance_schema`), and disconnects. It does so when the connection is first named,
-on `mariadb/refreshCatalog`, every `catalogRefreshSeconds`, and after a failure again
-after 5 s, 10 s, 20 s, ... up to five minutes. Shutting down stops a reading between
-its queries. The password is read from the store on every attempt, so one stored or
+with parameters, triggers and events from `information_schema`, of every schema,
+`performance_schema` and the other system schemas included, and disconnects. It does
+so when the connection is first named, on `mariadb/refreshCatalog`, every
+`catalogRefreshSeconds`, and after a failure again after 5 s, 10 s, 20 s, ... up to
+five minutes. Shutting down stops a reading between its queries. The password is read from the store on every attempt, so one stored or
 changed meanwhile is used by the next: a missing password is retried three times on the
 schedule, then only when asked, and `mariadb/refreshCatalog` or a change of
 `shellBinary`, `shellBinDir` or `credentialStoreHelper` tries at once. When the server refuses the login, the store is
@@ -463,34 +463,57 @@ the URI on unchanged, and the client's MariaDB Shell opens the tunnel with the s
 the tunnel's options and SSH credentials stay with the shell as well. Without `--mcp` the
 server refuses them, since it has no SSH client of its own.
 
-A reading makes these calls: `db.execute_sql` (`SELECT @@sql_mode, VERSION(),
-DATABASE()`), `db.list_schemas`, then per schema `db.list_objects` for tables and views,
-and for the user schemas (`schema_type` "User Schema") also procedures, functions,
-triggers, events and sequences. It reads names only: the tables, views and routines of
-the user schemas are stubs. `performance_schema` is left out, as it is in direct mode.
+The catalog is read in part, as requests need it, so that a server with thousands of
+schemas, or schemas with thousands of objects, is asked only for what is in use.
+
+**A reading** makes two calls: `db.execute_sql` (`SELECT @@sql_mode, VERSION(),
+DATABASE()`) and `db.list_schemas` (`limit` 1001): the names of the schemas, system
+schemas included, and nothing of their objects. More than 1000 schemas leave the list
+partial; a name not in it is asked for by `name_prefix` when a completion types a schema
+name or a document names one.
+
+**Listings on demand.** A schema's objects are listed when a request needs them: the
+schema a document works in up front (its `currentSchema` from `mariadb/documentContext`,
+else the connection's `DATABASE()`), its tables and views; any other schema, the system
+schemas included, only once a document names it (`x.tbl`, completion after `x.`, a call
+of `x.f`). A listing is `db.list_objects` with `object_type` "all" (`limit` 1001), every
+type in one call. More than 1000 names leave the listing partial: a
+completion then asks for the names starting with what is typed (`name_prefix`) and
+answers `isIncomplete`, so the client asks again as the user types.
 
 **Details on demand.** A completion, hover or signature help that meets a stub (the
 columns of a table in scope or after `schema.table.`, a routine's parameters) has the
 live catalog read its details on the catalog's own thread, and answers again with them
-once they are in, or after 3 s without them; no thread waits meanwhile, so other
-requests are answered as usual. A completion answered without them is marked
-incomplete, so the client asks again.
+once they are in; no thread waits meanwhile, so other requests are answered as usual. A
+request may take up to three such rounds (a schema name, a listing, details), 3 s in
+all; one answered without what it wanted is marked incomplete, so the client asks again.
 
-Tables and views are read with `db.get_schema_columns`, per schema: their columns,
-primary and unique keys and their own foreign keys. A schema the reading listed with at
-most 100 tables and views is read whole, in one call (`limit` 100, further pages with
-`offset` while `has_more_pages` says so), so every table in it knows its foreign keys
-from the first request on. In a bigger schema the tables and views a request needs are
-read by name (`object_names`, at most 100 a call), and the rest of the schema follows in
-the background, 100 a call, whenever no request waits, until the next reading.
+Tables and views are read by name with `db.get_schema_columns` (`object_names`, at most
+100 a call): their columns, primary and unique keys and their own foreign keys. A table
+a document names in a schema not listed (or listed only in part) is read so directly,
+with no listing first; a name the schema lacks is just not described. Only the objects
+requests need are read: no schema is read whole, and foreign keys of other tables that
+point at a table are known only for the tables read. A routine's parameters and return
+type take a `db.get_object_details` call each.
 
-When `db.get_schema_columns` fails for good (an MCP server or a client without it), the
-server reads tables and views one `db.get_object_details` call each until the next
-reading, as it reads routines anyway. Those details also give the foreign keys of other
-tables pointing at a table (the `1:1` and `1:n` `references`), which are kept on those
-tables while they are stubs: a table related to one in use ranks as related before it is
-read. Details read stay until the next reading; one that failed, or that the answer did
-not describe, is not asked for again until then. A call the client does not answer within 120 s fails the reading;
+**Reading again.** A reading (on `mariadb/refreshCatalog`, every `catalogRefreshSeconds`,
+after a failure) reads again what was read since the one before, and the schemas in use,
+before its snapshot goes out, and nothing else. `mariadb/refreshCatalog` with `sql` (a
+script a run executed) makes no reading: the server splits the script, takes the schemas
+of the objects its `CREATE`, `ALTER`, `DROP` and `RENAME` statements name (qualified, or
+the schema in use there), forgets what it had of them, and reads again only what had
+been read of them; the schema names too when the script creates or drops a schema. A
+script without such statements makes no call. A script that runs statements its text
+does not show (`CALL`, `EXECUTE`, `PREPARE`, `SOURCE`, `SET STATEMENT ... FOR`, a
+compound statement such as `BEGIN NOT ATOMIC` or `IF`) may have changed anything, and
+makes a reading instead.
+
+The server relies on the `db.*` tools of the MariaDB Shell and MCP plugin it is released
+with, `db.get_schema_columns` and `object_type` "all" among them: it has no fallback for
+older ones. A schema not in the catalog that a tool refuses for good is taken as not
+there, and the rest of the request is read all the same. What failed, or what the answer
+did not give (a name not there, a listing of more than a page), is not asked for again
+until the next reading. A call the client does not answer within 120 s fails the reading;
 the retry schedule and `mariadb/refreshCatalog` are as in direct mode, and an error
 marked `permanent` is not retried. Shutting down releases a reading waiting on the
 client.

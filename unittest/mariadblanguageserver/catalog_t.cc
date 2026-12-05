@@ -1768,3 +1768,32 @@ TEST(Column_types, refused_members_and_charsets) {
 }
 
 }  // namespace mdbls
+
+namespace mdbls {
+
+TEST(Listing, covers_the_prefixes_listed_in_full) {
+  Listing l;
+  EXPECT_TRUE(l.covers("table", "anything"));  // a catalog read whole
+  l.partial = true;
+  EXPECT_FALSE(l.covers("table", "a"));
+  l.add("table", "ab");
+  EXPECT_TRUE(l.covers("table", "ABC"));
+  EXPECT_FALSE(l.covers("table", "a"));
+  EXPECT_FALSE(l.covers("view", "abc"));
+  l.add("table", "abc");  // covered already
+  EXPECT_EQ(l.parts.size(), 1u);
+  l.add("", "a");  // every type: takes the place of what it covers
+  ASSERT_EQ(l.parts.size(), 1u);
+  EXPECT_TRUE(l.covers("view", "az"));
+  EXPECT_FALSE(l.covers("view", "b"));
+}
+
+TEST(Listing, keys) {
+  const auto k = listing_key("s", "table", "ab");
+  EXPECT_TRUE(is_listing(k));
+  EXPECT_EQ(listed_type(k), "table");
+  EXPECT_EQ(k.name, "ab");
+  EXPECT_FALSE(is_listing(Object_key{"s", "t", "table"}));
+}
+
+}  // namespace mdbls
