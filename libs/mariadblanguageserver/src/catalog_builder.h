@@ -28,8 +28,8 @@
 
 namespace mdbls {
 
-// The schemas of a server's catalog being built, with name lookups; shared
-// by the direct reader (live_catalog.cc) and the MCP one (mcp_catalog.cc).
+// The schemas of a server's catalog being built, with name lookups, for
+// the direct reader (live_catalog.cc).
 // A Schema& stays valid until another schema is added.
 struct Catalog_builder {
   std::vector<Schema> schemas;

@@ -59,18 +59,25 @@ bool source_path_completion(Json_writer &w, const Snapshot &s, Position pos,
 // The catalogs as one view, the current schema the one in use at `offset`.
 Catalog_view catalog_view(const Snapshot &s, const Catalog_sources &c, uint32_t offset);
 
-// How long a request waits for the details of stubs it met.
+// How long a request waits, in all, for what it wants read.
 constexpr std::chrono::milliseconds k_details_wait{3000};
+// The most passes that want something read: a schema's name, then a
+// listing of names, then details.
+constexpr unsigned k_detail_rounds = 3;
 
-// Completion, hover and signature help run in passes when they meet stubs
-// of the live catalog (Table::stub).  The first pass names them in
-// `wanted` and writes nothing; the server has them read without holding a
-// thread, then runs the request again, `final`, on the snapshot that has
-// them, or without them after k_details_wait (`read` false).
+// Completion, hover and signature help run in passes when they meet what
+// the live catalog has not read (Catalog_view::wanted: stubs, names not
+// listed).  A pass that wants something not asked for before names it in
+// `wanted` and writes nothing; the server has it read without holding a
+// thread, then runs the request again on the snapshot that has it.  The
+// pass after k_detail_rounds, or after k_details_wait (`read` false), is
+// `final` and writes what it has.
 struct Details_pass {
   bool final = false;
-  bool read = false;  // the details came in time
+  bool read = false;  // what the last pass wanted came in time
+  unsigned round = 0;
   std::set<Object_key> wanted;
+  std::set<Object_key> asked;  // by the passes before
 };
 
 void completion(Json_writer &w, const Snapshot &s, Position pos, const Catalog_sources &c,

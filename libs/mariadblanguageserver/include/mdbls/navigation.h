@@ -129,6 +129,26 @@ std::string hover_markdown(const Resolution &r);
 std::vector<std::string> schemas_in_use(std::string_view text, const Statement_index &index,
                                         const std::string &initial);
 
+// What a script run on a server may have changed in its catalog.
+struct Catalog_changes {
+  // The schemas of the objects its CREATE, ALTER, DROP and RENAME
+  // statements name (qualified, else the schema in use there), each once,
+  // as written.  Coarse: a name a statement only reads counts too.
+  std::vector<std::string> schemas;
+  bool schema_list = false;  // it creates or drops a schema
+  // It holds statements whose effect cannot be told from their text: CALL,
+  // EXECUTE, PREPARE, SOURCE, SET STATEMENT ... FOR, or a compound
+  // statement (BEGIN NOT ATOMIC, IF, a loop, ...).  Anything may have
+  // changed.
+  bool unknown = false;
+};
+
+// The changes of `sql`, split with `options` as its starting state;
+// `initial` is the schema in use before its first USE.  Parses its DDL
+// statements on the calling thread with `cache`.
+Catalog_changes catalog_changes(std::string_view sql, const Index_options &options,
+                                const std::string &initial, Parser_cache &cache);
+
 struct Reference {
   Range range;
   bool defining = false;

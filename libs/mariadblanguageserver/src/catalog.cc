@@ -291,10 +291,53 @@ void Catalog::for_each_origin(const std::function<void(Origin &)> &f) {
   }
 }
 
-Catalog Catalog::from_schemas(std::vector<Schema> schemas) {
+Catalog Catalog::from_schemas(std::vector<Schema> schemas, Listing listing) {
   Catalog c;
   c.m_schemas = std::move(schemas);
+  c.m_schema_listing = std::move(listing);
   return c;
+}
+
+namespace {
+constexpr std::string_view k_listing_prefix = "list ";
+}  // namespace
+
+Object_key listing_key(std::string schema, std::string_view type, std::string prefix) {
+  return {std::move(schema), std::move(prefix), std::string(k_listing_prefix) + std::string(type)};
+}
+
+bool is_listing(const Object_key &k) { return k.type.starts_with(k_listing_prefix); }
+
+std::string_view listed_type(const Object_key &k) {
+  return is_listing(k) ? std::string_view(k.type).substr(k_listing_prefix.size()) : std::string_view();
+}
+
+bool Listing::covers(std::string_view type, std::string_view name) const {
+  if (!partial) return true;
+  return std::any_of(parts.begin(), parts.end(), [&](const Part &p) {
+    return (p.type.empty() || p.type == type) && istarts_with(name, p.prefix);
+  });
+}
+
+void Listing::add(std::string type, std::string prefix) {
+  if (!partial) return;
+  // Covered already, by a shorter prefix or by every type.
+  for (const auto &p : parts) {
+    if ((p.type.empty() || p.type == type) && istarts_with(prefix, p.prefix)) return;
+  }
+  // What it covers goes.
+  std::erase_if(parts, [&](const Part &p) {
+    return (type.empty() || p.type == type) && istarts_with(p.prefix, prefix);
+  });
+  parts.push_back({std::move(type), std::move(prefix)});
+}
+
+Schema Schema::name_only(std::string name) {
+  Schema s;
+  s.name = std::move(name);
+  s.declared = true;
+  s.listing.partial = true;
+  return s;
 }
 
 bool Schema::empty() const {
@@ -430,33 +473,9 @@ std::vector<std::string> catalog_missing_grammar_symbols() {
 }
 
 bool may_change_catalog(std::string_view s) {
-  size_t i = 0;
-  for (;;) {
-    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-    if (s.substr(i, 3) == "/*!" || s.substr(i, 4) == "/*M!") {
-      i += s[i + 2] == 'M' ? 4 : 3;
-      while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) ++i;
-      continue;
-    }
-    if (s.substr(i, 2) == "/*") {
-      const auto e = s.find("*/", i + 2);
-      if (e == std::string_view::npos) return false;
-      i = e + 2;
-      continue;
-    }
-    if (s.substr(i, 1) == "#" || (s.substr(i, 2) == "--")) {
-      const auto e = s.find('\n', i);
-      if (e == std::string_view::npos) return false;
-      i = e + 1;
-      continue;
-    }
-    break;
-  }
-  size_t j = i;
-  while (j < s.size() && std::isalpha(static_cast<unsigned char>(s[j]))) ++j;
-  const auto w = s.substr(i, j - i);
-  return iequals(w, "CREATE") || iequals(w, "ALTER") || iequals(w, "DROP") ||
-         iequals(w, "RENAME") || iequals(w, "USE");
+  const auto w = statement_head_words(s, 1);
+  if (w.empty()) return false;
+  return w[0] == "CREATE" || w[0] == "ALTER" || w[0] == "DROP" || w[0] == "RENAME" || w[0] == "USE";
 }
 
 // --- the fold -------------------------------------------------------------

@@ -296,13 +296,48 @@ struct Sequence {
   std::vector<std::pair<std::string, std::string>> options;  // as Table::options
 };
 
-// A table, view or routine of a live catalog whose details a request wants.
+// What a request wants a live catalog read in part (--mcp) to read: the
+// details of a table, view or routine (type table, view, procedure,
+// function), or a listing of names it has not listed (see listing_key).
+// A table or view not in the catalog at all is read by name, if it is
+// there.
 struct Object_key {
   std::string schema;
-  std::string name;
-  std::string type;  // table, view, procedure, function
+  std::string name;  // a listing's: the name prefix, "" for all names
+  std::string type;  // table, view, procedure, function; "list <type>"
 
   auto operator<=>(const Object_key &) const = default;
+};
+
+// The listing of the names of `type` (table, view, procedure, function,
+// trigger, event, sequence; "schema" for the server's schemas, `schema`
+// "") that start with `prefix`.
+Object_key listing_key(std::string schema, std::string_view type, std::string prefix);
+// Whether `k` is a listing; `listed_type` gives its type.
+bool is_listing(const Object_key &k);
+std::string_view listed_type(const Object_key &k);
+
+// Which names of a set (a schema's objects, a server's schemas) a live
+// catalog read in part has listed.  Complete (not `partial`) for a
+// catalog read whole, as every catalog but an --mcp one is.
+struct Listing {
+  struct Part {
+    std::string type;    // as listing_key's; "" for every type
+    std::string prefix;  // the names starting with it, "" for all
+  };
+  bool partial = false;
+  std::vector<Part> parts;  // listed in full
+
+  // Whether every name of `type` like `name` is listed: the name is known
+  // when it is there, and not there when it is not.
+  bool covers(std::string_view type, std::string_view name) const;
+  // Whether a table or view called `name` is known when it is there:
+  // they share their names.
+  bool covers_relation(std::string_view name) const {
+    return covers("table", name) && covers("view", name);
+  }
+  // `prefix` of `type` read in full.
+  void add(std::string type, std::string prefix);
 };
 
 struct Schema {
@@ -316,6 +351,13 @@ struct Schema {
   std::vector<Event> events;
   std::vector<Sequence> sequences;
   Origin origin;
+  // A live catalog read in part: which objects are listed.  A schema of
+  // which only the name is known is partial with no parts.
+  Listing listing;
+
+  // A schema of a live catalog read in part of which only the name is
+  // known.
+  static Schema name_only(std::string name);
 
   Table *table(std::string_view name);
   const Table *table(std::string_view name) const;
@@ -539,8 +581,11 @@ class Catalog {
   // expanded text back to their files.
   void for_each_origin(const std::function<void(Origin &)> &f);
 
-  // A catalog made of `schemas` as they are, for one read from a server.
-  static Catalog from_schemas(std::vector<Schema> schemas);
+  // A catalog made of `schemas` as they are, for one read from a server;
+  // `listing` says which schemas are listed (type "schema").
+  static Catalog from_schemas(std::vector<Schema> schemas, Listing listing = {});
+  // Which of the server's schemas a live catalog read in part has listed.
+  const Listing &schema_listing() const { return m_schema_listing; }
 
   // Things the fold could not apply, such as ALTER TABLE of a table the
   // script never created.
@@ -553,6 +598,7 @@ class Catalog {
   Rest_service *find_service(std::string_view key);
 
   std::vector<Schema> m_schemas;
+  Listing m_schema_listing;
   std::string m_current;
   std::vector<Rest_service> m_services;
   Rest_context m_rest_context;
