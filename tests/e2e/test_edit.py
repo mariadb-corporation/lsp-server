@@ -702,8 +702,11 @@ class Edit_mrs_project(unittest.TestCase):
             return "sections/" + name
 
         tables = rel("140-10_tables.sql")
-        first_table = schema["tables"][0]
-        table_banner = first_table["range"]["start"]["line"] - 3  # its "-- ---" border
+        # Before the second table's banner, which has a blank line above it:
+        # the first one's sits on the section's title, and a statement put
+        # there gets a blank line above it that its drop cannot tell is new.
+        first_table, second_table = schema["tables"][0], schema["tables"][1]
+        table_banner = second_table["range"]["start"]["line"] - 3  # its "-- ---" border
         views = (self.p.dev / rel("150-10_views.sql")).read_text()
         last_table = after_last("tables")
         last_table["file"] = tables  # by its path relative to --source-dir
@@ -726,7 +729,8 @@ class Edit_mrs_project(unittest.TestCase):
         check = self.p.run("check", "--source-dir", str(self.p.dev), "-")
         self.assertEqual(check.returncode, 0, check.stdout.decode())
         text = (self.p.dev / tables).read_text()
-        self.assertLess(text.index("CREATE SEQUENCE `zz_sequence`;"), text.index("-- Table `url_host`"))
+        self.assertLess(text.index(f"-- Table `{first_table['name']}`"), text.index("CREATE SEQUENCE `zz_sequence`;"))
+        self.assertLess(text.index("CREATE SEQUENCE `zz_sequence`;"), text.index(f"-- Table `{second_table['name']}`"))
         self.assertIn("CREATE TABLE `zz_table`", text)
         self.assertTrue((self.p.dev / rel("150-10_views.sql")).read_text().endswith(
             "\nCREATE OR REPLACE VIEW `zz_view` AS SELECT 1;\n"))
