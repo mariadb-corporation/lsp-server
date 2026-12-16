@@ -164,7 +164,7 @@ struct Edit_request {
   // Schemas the script does not create whose tables its foreign keys may
   // reference (by a qualified name).  Only the names of the schemas,
   // tables and columns are read: they are looked up, never edited.
-  std::vector<Schema> referenced_schemas;
+  Catalog referenced_schemas;
 };
 
 // Why a request was refused.  `kind` is stable: bad-request, unsupported,

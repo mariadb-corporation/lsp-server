@@ -2692,6 +2692,9 @@ TEST(Schema_edit, placement_request) {
   d.Parse(edit_ops_json().c_str());
   ASSERT_TRUE(d.HasMember("placement"));
   EXPECT_TRUE(d["placement"].GetBool());
+  // So are the request's referenced_schemas.
+  ASSERT_TRUE(d.HasMember("referenced_schemas"));
+  EXPECT_TRUE(d["referenced_schemas"].GetBool());
 }
 
 TEST(Schema_edit, placement_after_a_statement) {
@@ -3366,24 +3369,19 @@ const std::string k_sakila = R"j({"name": "sakila", "origin": "dependency", "pro
       {"name": "language", "columns": [{"name": "language_id"}, {"name": "name"}]}]})j";
 
 std::string xfk_request(const std::string &edits, const std::string &referenced = "[" + k_sakila + "]") {
-  return R"({"format": 1, "schema": "shop", "referenced_schemas": )" + referenced + R"(, "edits": [)" + edits + "]}";
+  std::string r = request("shop", edits);
+  r.insert(1, "\"referenced_schemas\": " + referenced + ", ");
+  return r;
 }
 
 std::string refused(const std::variant<Edit_result, Edit_error> &r) {
-  if (const auto *e = std::get_if<Edit_error>(&r)) return e->kind + ": " + e->message;
-  return "ok";
+  const Edit_error e = failed(r);
+  return e.kind + ": " + e.message;
 }
 
 const std::string k_fk_to_film =
     R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_ordr_film", "columns": ["film_id"],
         "references": {"schema": "sakila", "table": "film", "columns": ["film_id"]}}})j";
-
-TEST(Schema_edit_referenced, ops_json_lists_it) {
-  rapidjson::Document d;
-  d.Parse(edit_ops_json().c_str());
-  ASSERT_TRUE(d.IsObject() && d.HasMember("referenced_schemas"));
-  EXPECT_TRUE(d["referenced_schemas"].GetBool());
-}
 
 TEST(Schema_edit_referenced, without_them_a_foreign_key_into_another_schema_is_refused) {
   EXPECT_EQ("unknown-object: there is no table `film` to reference", refused(edit(k_xfk, {}, request("shop", k_fk_to_film))));
@@ -3399,7 +3397,7 @@ TEST(Schema_edit_referenced, add_foreign_key_named) {
   ASSERT_EQ(1u, t->foreign_keys.size());
   EXPECT_EQ("sakila", t->foreign_keys[0].ref_schema);
   // Nothing of sakila came into the outline.
-  EXPECT_EQ(nullptr, r.outline.catalog.find("sakila") ? r.outline.catalog.find("sakila")->table("language") : nullptr);
+  EXPECT_EQ(nullptr, r.outline.catalog.find("sakila"));
 }
 
 TEST(Schema_edit_referenced, add_foreign_key_unnamed_in_the_declared_spelling) {
@@ -3477,9 +3475,10 @@ TEST(Schema_edit_referenced, bad_requests) {
   const auto bad = [](const std::string &referenced) {
     return refused(edit(k_xfk, {}, xfk_request(k_fk_to_film, referenced)));
   };
-  EXPECT_EQ("bad-request: \"referenced_schemas\" is not an array", bad("{}"));
+  EXPECT_EQ("bad-request: \"referenced_schemas\" of the request is not an array", bad("{}"));
+  EXPECT_EQ("bad-request: \"name\" of an entry of \"referenced_schemas\" is empty", bad(R"j([{"name": ""}])j"));
   EXPECT_EQ("bad-request: an entry of \"referenced_schemas\" has no \"name\"", bad(R"j([{"tables": []}])j"));
-  EXPECT_EQ("bad-request: an entry of \"referenced_schemas\" has no \"name\"", bad(R"j(["sakila"])j"));
+  EXPECT_EQ("bad-request: an entry of \"referenced_schemas\" is not an object", bad(R"j(["sakila"])j"));
   EXPECT_EQ("bad-request: referenced schema `Shop` is the request's own schema", bad(R"j([{"name": "Shop"}])j"));
   EXPECT_EQ("bad-request: \"referenced_schemas\" names `Sakila` twice", bad("[" + k_sakila + R"j(, {"name": "Sakila"}])j"));
   EXPECT_EQ("bad-request: \"tables\" of referenced schema `sakila` is not an array", bad(R"j([{"name": "sakila", "tables": {}}])j"));
