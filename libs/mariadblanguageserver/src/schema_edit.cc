@@ -3860,6 +3860,13 @@ class Editor {
     if (const Schema *s = m_request.referenced_schemas.find(fk.ref_schema)) return {s->table(fk.ref_table), true};
     return {nullptr, false};
   }
+  // Whether foreign key `fk` of a table of the request's schemas references
+  // their table `name`: by that name, with no schema or the request's.  A
+  // key qualified with another schema (one the script creates or a
+  // referenced one) references a table there, of whatever name.
+  bool references(const Foreign_key &fk, std::string_view name) const {
+    return iequals(fk.ref_table, name) && (fk.ref_schema.empty() || iequals(fk.ref_schema, m_schema));
+  }
   // A foreign key into a referenced schema names its schema and table as
   // the declaration spells them.
   void declared_spelling(const Table &t, Foreign_key &fk) const {
@@ -3953,21 +3960,11 @@ class Editor {
   std::vector<std::pair<const Table *, const Foreign_key *>> foreign_keys_using(const Table &table,
                                                                                  const std::string &column) const {
     std::vector<std::pair<const Table *, const Foreign_key *>> out;
-    const std::vector<const Schema *> schemas = lookup().schemas();
-    // The schema of `table`: a foreign key qualified with another one (a
-    // referenced schema's table of the same name) does not use it.
-    const Schema *home_of = nullptr;
-    for (const Schema *s : schemas) {
-      for (const auto &x : s->tables) {
-        if (&x == &table) home_of = s;
-      }
-    }
-    for (const Schema *s : schemas) {
+    for (const Schema *s : lookup().schemas()) {
       for (const auto &x : s->tables) {
         for (const auto &fk : x.foreign_keys) {
           const bool own = &x == &table && names(fk.columns, column);
-          const bool refs = iequals(fk.ref_table, table.name) && names(fk.ref_columns, column) &&
-                            (fk.ref_schema.empty() || home_of == nullptr || iequals(fk.ref_schema, home_of->name));
+          const bool refs = references(fk, table.name) && names(fk.ref_columns, column);
           if (own || refs) out.push_back({&x, &fk});
         }
       }
@@ -4109,7 +4106,7 @@ class Editor {
       for (const auto &x : s->tables) {
         if (iequals(x.name, table->name)) continue;
         for (const auto &fk : x.foreign_keys) {
-          if (iequals(fk.ref_table, table->name) && (fk.ref_schema.empty() || iequals(fk.ref_schema, schema->name))) {
+          if (references(fk, table->name)) {
             return error(i, "referenced", "a foreign key of `" + x.name + "` references `" + table->name + "`");
           }
         }
@@ -4297,7 +4294,7 @@ class Editor {
         if (iequals(x, table_name) && iequals(col, old_name)) col = nc.name;
       }
       for (auto &col : fk.ref_columns) {
-        if (iequals(fk.ref_table, table_name) && iequals(col, old_name)) col = nc.name;
+        if (references(fk, table_name) && iequals(col, old_name)) col = nc.name;
       }
       migrate_add_foreign_key(i, x, fk);
     }
@@ -5194,7 +5191,7 @@ class Editor {
       for (const auto &x : s->tables) {
         for (const auto &fk : x.foreign_keys) {
           const bool own = &x == &table;
-          const bool refs = iequals(fk.ref_table, table.name);
+          const bool refs = references(fk, table.name);
           if (own && serves(gone->columns(), fk.columns) && !served(fk.columns)) {
             return error(i, "referenced", "the foreign key " + (fk.name.empty() ? "" : "`" + fk.name + "` ") +
                                               "of `" + x.name + "` needs this index");
@@ -5414,7 +5411,8 @@ class Editor {
     m_count = table->foreign_keys.size();
     // A table the script creates after this one is referenced from an
     // ALTER TABLE after both.
-    const Table *ref = fk.ref_schema.empty() ? lookup().table(fk.ref_table).second : nullptr;
+    const auto [target, referenced] = fk_target(*table, fk);
+    const Table *ref = referenced ? nullptr : target;
     const auto k_table = statement_of(table->origin);
     const auto k_ref = ref != nullptr && ref != table ? statement_of(ref->origin) : std::nullopt;
     bool ok;
@@ -5590,7 +5588,7 @@ class Editor {
       }
       for (auto &fk : t.foreign_keys) {
         for (auto &c : fk.columns) fix(c);
-        if (iequals(fk.ref_table, name)) {
+        if (references(fk, name)) {
           for (auto &c : fk.ref_columns) fix(c);
         }
       }
@@ -6199,7 +6197,7 @@ class Editor {
         for (const Schema *sc : l.schemas()) {
           for (const auto &tb : sc->tables) {
             for (const auto &fk : tb.foreign_keys) {
-              if (iequals(fk.ref_table, old_name) && (fk.ref_schema.empty() || iequals(fk.ref_schema, sc->name))) {
+              if (references(fk, old_name)) {
                 return fail("a foreign key of `" + tb.name + "` still references `" + old_name + "`");
               }
             }
@@ -6228,7 +6226,7 @@ class Editor {
               if (&tb == t && names(fk.columns, old_name)) {
                 return fail("a foreign key of `" + tb.name + "` still names `" + old_name + "`");
               }
-              if (iequals(fk.ref_table, t->name) && names(fk.ref_columns, old_name)) {
+              if (references(fk, t->name) && names(fk.ref_columns, old_name)) {
                 return fail("a foreign key of `" + tb.name + "` still references `" + old_name + "`");
               }
             }

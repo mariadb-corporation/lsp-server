@@ -3501,3 +3501,85 @@ TEST(Schema_edit_referenced, bad_requests) {
 
 }  // namespace
 }  // namespace mdbls
+
+// ---------------------------------------------------------------------------
+// A foreign key into another schema does not reference a script table of
+// the same name
+
+namespace mdbls {
+namespace {
+
+// shop.film keys into sakila.film, as customer does.
+const std::string k_two_films =
+    "USE shop;\n"
+    "CREATE TABLE film (film_id SMALLINT UNSIGNED NOT NULL PRIMARY KEY, lang_id SMALLINT UNSIGNED,\n"
+    "  KEY ix_lang (lang_id),\n"
+    "  CONSTRAINT fk_fs FOREIGN KEY (film_id) REFERENCES sakila.film (film_id));\n"
+    "CREATE TABLE customer (id INT PRIMARY KEY, film_id SMALLINT UNSIGNED,\n"
+    "  CONSTRAINT fk_cust FOREIGN KEY (film_id) REFERENCES sakila.film (film_id));\n";
+
+// A statement of the migration names `what`.
+bool migrates(const Edit_result &r, const std::string &what) {
+  for (const auto &m : r.migration) {
+    if (m.sql.find(what) != std::string::npos) return true;
+  }
+  return false;
+}
+
+TEST(Schema_edit_other_schema, rename_column_keeps_the_referenced_columns) {
+  // fk_fs's own column is renamed, the sakila.film column it references is
+  // not; customer's key is not touched.
+  const auto r = ok(edit(k_two_films, {}, xfk_request(R"j({"op": "rename_column", "table": "film", "column": "film_id", "new_name": "movie_id"})j")));
+  EXPECT_NE(std::string::npos, text(r, "").find("FOREIGN KEY (movie_id) REFERENCES sakila.film (film_id)")) << text(r, "");
+  EXPECT_NE(std::string::npos, text(r, "").find("CONSTRAINT fk_cust FOREIGN KEY (film_id) REFERENCES sakila.film (film_id)")) << text(r, "");
+  EXPECT_FALSE(migrates(r, "fk_cust"));
+}
+
+TEST(Schema_edit_other_schema, modify_column_keeps_the_referenced_columns) {
+  const auto r = ok(edit(k_two_films, {}, xfk_request(R"j({"op": "modify_column", "table": "film", "column": "film_id",
+      "new_column": {"name": "movie_id", "type": "SMALLINT UNSIGNED", "nullable": false}})j")));
+  EXPECT_TRUE(migrates(r, "ADD CONSTRAINT `fk_fs` FOREIGN KEY (`movie_id`) REFERENCES `sakila`.`film` (`film_id`)"))
+      << ::testing::PrintToString(migration(r));
+  EXPECT_FALSE(migrates(r, "fk_cust"));
+}
+
+TEST(Schema_edit_other_schema, replace_table_keeps_the_referenced_columns) {
+  const auto r = ok(edit(k_two_films, {}, xfk_request(replace_table(R"j({"name": "film",
+      "columns": [{"name": "movie_id", "type": "SMALLINT UNSIGNED", "nullable": false}, {"name": "lang_id", "type": "SMALLINT UNSIGNED"}],
+      "indexes": [{"kind": "primary", "columns": ["movie_id"]}, {"name": "ix_lang", "kind": "index", "columns": ["lang_id"]}],
+      "foreign_keys": [{"name": "fk_fs", "columns": ["movie_id"], "references": {"schema": "sakila", "table": "film", "columns": ["film_id"]}}]})j",
+      R"j({"film_id": "movie_id"})j"))));
+  EXPECT_NE(std::string::npos, text(r, "").find("REFERENCES sakila.film (film_id)")) << text(r, "");
+  EXPECT_FALSE(migrates(r, "fk_cust"));
+}
+
+TEST(Schema_edit_other_schema, drop_index_rename_and_drop_table) {
+  // customer's key needs no index of shop.film.
+  const std::string script =
+      "USE shop;\n"
+      "CREATE TABLE film (id INT PRIMARY KEY, film_id SMALLINT UNSIGNED, KEY ix_film (film_id));\n"
+      "CREATE TABLE customer (id INT PRIMARY KEY, film_id SMALLINT UNSIGNED,\n"
+      "  CONSTRAINT fk_cust FOREIGN KEY (film_id) REFERENCES sakila.film (film_id));\n";
+  ok(edit(script, {}, xfk_request(R"j({"op": "drop_index", "table": "film", "name": "ix_film"})j")));
+  // Nor does renaming or dropping shop.film touch it.
+  const auto renamed = ok(edit(script, {}, xfk_request(R"j({"op": "rename_table", "table": "film", "new_name": "movie"})j")));
+  EXPECT_NE(std::string::npos, text(renamed, "").find("REFERENCES sakila.film (film_id)")) << text(renamed, "");
+  ok(edit(script, {}, xfk_request(R"j({"op": "drop_table", "table": "film"})j")));
+  // Without the referenced schemas too: the key is only read, not checked.
+  ok(edit(script, {}, request("shop", R"j({"op": "drop_index", "table": "film", "name": "ix_film"})j")));
+}
+
+TEST(Schema_edit_other_schema, a_qualified_key_to_a_later_table_goes_after_it) {
+  // shop.b is created after a: the key is an ALTER TABLE after b, as an
+  // unqualified one is.
+  const std::string script = "USE shop;\nCREATE TABLE a (id INT PRIMARY KEY, b_id INT);\nCREATE TABLE b (id INT PRIMARY KEY);\n";
+  const auto r = ok(edit(script, {}, request("shop", R"j({"op": "add_foreign_key", "table": "a", "foreign_key": {"name": "fk_ab",
+      "columns": ["b_id"], "references": {"schema": "shop", "table": "b", "columns": ["id"]}}})j")));
+  const std::string t = text(r, "");
+  const size_t alter = t.find("ALTER TABLE a ADD CONSTRAINT fk_ab");
+  ASSERT_NE(std::string::npos, alter) << t;
+  EXPECT_LT(t.find("CREATE TABLE b"), alter) << t;
+}
+
+}  // namespace
+}  // namespace mdbls
