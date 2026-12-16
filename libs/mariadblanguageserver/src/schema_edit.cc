@@ -3953,11 +3953,21 @@ class Editor {
   std::vector<std::pair<const Table *, const Foreign_key *>> foreign_keys_using(const Table &table,
                                                                                  const std::string &column) const {
     std::vector<std::pair<const Table *, const Foreign_key *>> out;
-    for (const Schema *s : lookup().schemas()) {
+    const std::vector<const Schema *> schemas = lookup().schemas();
+    // The schema of `table`: a foreign key qualified with another one (a
+    // referenced schema's table of the same name) does not use it.
+    const Schema *home_of = nullptr;
+    for (const Schema *s : schemas) {
+      for (const auto &x : s->tables) {
+        if (&x == &table) home_of = s;
+      }
+    }
+    for (const Schema *s : schemas) {
       for (const auto &x : s->tables) {
         for (const auto &fk : x.foreign_keys) {
           const bool own = &x == &table && names(fk.columns, column);
-          const bool refs = iequals(fk.ref_table, table.name) && names(fk.ref_columns, column);
+          const bool refs = iequals(fk.ref_table, table.name) && names(fk.ref_columns, column) &&
+                            (fk.ref_schema.empty() || home_of == nullptr || iequals(fk.ref_schema, home_of->name));
           if (own || refs) out.push_back({&x, &fk});
         }
       }

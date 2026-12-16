@@ -3471,6 +3471,13 @@ TEST(Schema_edit_referenced, a_table_of_the_script_comes_first) {
       "columns": ["film_id"], "references": {"schema": "sakila", "table": "language", "columns": ["language_id"]}}})j")));
 }
 
+TEST(Schema_edit_referenced, a_table_of_the_same_name_in_the_script_is_not_the_target) {
+  // shop.film's film_id is not what customer's foreign key into sakila.film uses.
+  const std::string script = k_xfk + "CREATE TABLE film (id INT NOT NULL PRIMARY KEY, film_id SMALLINT UNSIGNED);\n";
+  const auto r = ok(edit(script, {}, xfk_request(R"j({"op": "drop_column", "table": "film", "column": "film_id"})j")));
+  EXPECT_EQ(std::vector<std::string>{"ALTER TABLE `film` DROP COLUMN `film_id`"}, migration(r));
+}
+
 TEST(Schema_edit_referenced, bad_requests) {
   const auto bad = [](const std::string &referenced) {
     return refused(edit(k_xfk, {}, xfk_request(k_fk_to_film, referenced)));
