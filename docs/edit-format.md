@@ -30,7 +30,7 @@ error or an unreadable script or request.
 `edit ops:` line of `--help` lists the same, for people):
 
 ```json
-{"format": 1, "ops": ["rename_table", "rename_column", ...], "merge_alters": true, "placement": true}
+{"format": 1, "ops": ["rename_table", "rename_column", ...], "merge_alters": true, "placement": true, "referenced_schemas": true}
 ```
 
 A binary that answers `--ops` also tags each migration statement (`action`, `object`, ...)
@@ -39,7 +39,9 @@ and answers `unsupported` for an op it does not know; older ones (#25 to #28) ex
 older one ignores it, as it ignores any member it does not know at the top level).
 `placement` is there when the add ops take `at` and `form` ([Placement](#placement)); an
 older binary refuses them as unknown members (`bad-request`), so send them only when it is
-listed.
+listed. `referenced_schemas` is there when the binary understands the request member of that
+name ([Referenced schemas](#referenced-schemas)); an older one ignores it and refuses a
+foreign key into such a schema (`unknown-object`).
 
 ## Request
 
@@ -56,9 +58,34 @@ listed.
 | `schema` | string or null | the outline schema the names belong to; objects are looked up there, then among the objects of the part of the script that names no schema (before the first `USE`), as msm's snapshot takes both; null for a script without `USE` |
 | `edits` | array | applied in order, each to the result of the ones before (rename a table, then a column of it under the new name) |
 | `merge_alters` | boolean, optional | `true`: the `ALTER TABLE` statements of a table are merged into one where that runs as they do one after another ([Merged ALTER TABLE statements](#merged-alter-table-statements)); left out or `false`: the migration has one statement per change, as before |
+| `referenced_schemas` | array, optional | other schemas whose tables the script's foreign keys may reference, in the outline's shape ([Referenced schemas](#referenced-schemas)) |
 
 Names compare without regard to case, as in the outline. A new name is at most 64
 characters, does not end in a space and holds no NUL.
+
+### Referenced schemas
+
+```json
+{"format": 1, "schema": "shop", "referenced_schemas": [
+  {"name": "sakila", "tables": [{"name": "film", "columns": [{"name": "film_id"}, {"name": "title"}]}]}
+], "edits": [...]}
+```
+
+The schemas a project depends on but does not create, as msm's snapshot holds them: each an
+object of the outline's shape, of which only `name`, `tables[].name` and
+`tables[].columns[].name` are read. Any other member (ranges, views, sequences, routines,
+indexes, foreign keys, msm's own) is ignored. They serve one purpose: the target of a foreign
+key with a qualified table (`references.schema`, or `REFERENCES sakila.film` in SQL) is looked
+up there when the script does not create that table, and its referenced columns must be
+columns of it (`unknown-object`). A table the script creates in such a schema comes first. An
+unqualified target is never looked up there, even when the request's schema has no table of
+that name. Nothing of a referenced schema is edited, renamed, dropped or written into the
+migration, and its tables do not count where the request's schema is searched (foreign key
+names, the foreign keys a renamed or dropped column has). A foreign key written to such a
+table names its schema and table as the entry spells them.
+
+An entry without a `name`, one named like the request's `schema`, two entries of one name, or
+two tables of one name in an entry are a `bad-request`.
 
 The ops that add or change an object carry it in the outline's shape
 ([outline-format.md](outline-format.md)): a `Column`, `Table`, `View`, `Routine`, `Trigger`, `Event` or `Sequence` object
@@ -182,7 +209,7 @@ has above it (a banner's comment lines not counted); no banner is written.
 - **A table** goes after the `CREATE TABLE` of the schema's last table (in the order of the
   expanded script), in that statement's file; to the end of the script when the schema has
   none. Its keys and foreign keys go into it; a foreign key's table must exist (or be the
-  table itself) and its columns too (`unknown-object`), its name must be free in the schema
+  table itself, or be in a [referenced schema](#referenced-schemas)) and its columns too (`unknown-object`), its name must be free in the schema
   (`name-taken`). No index is written for a foreign key: the server makes one when no index
   serves it. Each column's `type` must be a MariaDB data type (the built-in ones, `INET4`,
   `INET6`, `UUID`, `VECTOR`) and each definition must parse, else `bad-request` with a

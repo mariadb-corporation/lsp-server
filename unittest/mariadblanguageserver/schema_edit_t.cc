@@ -2692,6 +2692,9 @@ TEST(Schema_edit, placement_request) {
   d.Parse(edit_ops_json().c_str());
   ASSERT_TRUE(d.HasMember("placement"));
   EXPECT_TRUE(d["placement"].GetBool());
+  // So are the request's referenced_schemas.
+  ASSERT_TRUE(d.HasMember("referenced_schemas"));
+  EXPECT_TRUE(d["referenced_schemas"].GetBool());
 }
 
 TEST(Schema_edit, placement_after_a_statement) {
@@ -3335,4 +3338,166 @@ TEST(Schema_edit, replace_table_with_merge_alters_and_other_edits) {
   EXPECT_EQ(1u, r.migration[0].clauses[2].edit);
 }
 
+}  // namespace mdbls
+
+// ---------------------------------------------------------------------------
+// Referenced schemas
+
+namespace mdbls {
+namespace {
+
+// A project schema with a foreign key into a schema it does not create.
+const std::string k_xfk =
+    "CREATE DATABASE IF NOT EXISTS shop;\n"
+    "USE shop;\n"
+    "CREATE TABLE customer (\n"
+    "  id INT NOT NULL PRIMARY KEY,\n"
+    "  film_id SMALLINT UNSIGNED,\n"
+    "  CONSTRAINT fk_ref FOREIGN KEY (film_id) REFERENCES sakila.film (film_id)\n"
+    ");\n"
+    "CREATE TABLE ordr (id INT NOT NULL PRIMARY KEY, film_id SMALLINT UNSIGNED);\n";
+
+// sakila as msm's snapshot holds it: members edit does not read included.
+const std::string k_sakila = R"j({"name": "sakila", "origin": "dependency", "project": "/p/sakila", "source_hash": "abc",
+    "files": ["sakila_next.sql"], "current": true, "error": null, "declared": true,
+    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 0}},
+    "views": [{"name": "film_list", "columns": ["title"]}], "sequences": [{"name": "s1"}], "routines": [{"name": "p", "kind": "procedure"}],
+    "tables": [
+      {"name": "Film", "columns": [{"name": "film_id", "type": "SMALLINT UNSIGNED", "range": null}, {"name": "title", "type": "VARCHAR(128)"}],
+       "indexes": [{"kind": "primary", "columns": ["film_id"]}],
+       "foreign_keys": [{"name": "fk_ordr_film", "columns": ["language_id"], "references": {"table": "language", "columns": ["language_id"]}}]},
+      {"name": "language", "columns": [{"name": "language_id"}, {"name": "name"}]}]})j";
+
+std::string xfk_request(const std::string &edits, const std::string &referenced = "[" + k_sakila + "]") {
+  std::string r = request("shop", edits);
+  r.insert(1, "\"referenced_schemas\": " + referenced + ", ");
+  return r;
+}
+
+std::string refused(const std::variant<Edit_result, Edit_error> &r) {
+  const Edit_error e = failed(r);
+  return e.kind + ": " + e.message;
+}
+
+const std::string k_fk_to_film =
+    R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_ordr_film", "columns": ["film_id"],
+        "references": {"schema": "sakila", "table": "film", "columns": ["film_id"]}}})j";
+
+TEST(Schema_edit_referenced, without_them_a_foreign_key_into_another_schema_is_refused) {
+  EXPECT_EQ("unknown-object: there is no table `film` to reference", refused(edit(k_xfk, {}, request("shop", k_fk_to_film))));
+}
+
+TEST(Schema_edit_referenced, add_foreign_key_named) {
+  // e1; the name of a foreign key in sakila does not count in shop.
+  const auto r = ok(edit(k_xfk, {}, xfk_request(k_fk_to_film)));
+  EXPECT_EQ(std::vector<std::string>{"ALTER TABLE `ordr` ADD CONSTRAINT `fk_ordr_film` FOREIGN KEY (`film_id`) REFERENCES `sakila`.`Film` (`film_id`)"},
+            migration(r));
+  const Table *t = table(r, "shop", "ordr");
+  ASSERT_NE(nullptr, t);
+  ASSERT_EQ(1u, t->foreign_keys.size());
+  EXPECT_EQ("sakila", t->foreign_keys[0].ref_schema);
+  // Nothing of sakila came into the outline.
+  EXPECT_EQ(nullptr, r.outline.catalog.find("sakila"));
+}
+
+TEST(Schema_edit_referenced, add_foreign_key_unnamed_in_the_declared_spelling) {
+  // e2: named after the referenced table as declared.
+  const auto r = ok(edit(k_xfk, {}, xfk_request(R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": null,
+      "columns": ["film_id"], "references": {"schema": "SAKILA", "table": "FILM", "columns": ["film_id"]}}})j")));
+  EXPECT_EQ(std::vector<std::string>{"ALTER TABLE `ordr` ADD CONSTRAINT `fk_ordr_Film` FOREIGN KEY (`film_id`) REFERENCES `sakila`.`Film` (`film_id`)"},
+            migration(r));
+  EXPECT_NE(std::string::npos, text(r, "").find("REFERENCES sakila.Film (film_id)")) << text(r, "");
+}
+
+TEST(Schema_edit_referenced, add_table_with_one) {
+  // e3
+  const auto r = ok(edit(k_xfk, {}, xfk_request(R"j({"op": "add_table", "table": {"name": "rental2",
+      "columns": [{"name": "id", "type": "INT", "nullable": false}, {"name": "film_id", "type": "SMALLINT UNSIGNED"}],
+      "indexes": [{"kind": "primary", "columns": ["id"]}],
+      "foreign_keys": [{"name": "fk_r2", "columns": ["film_id"], "references": {"schema": "sakila", "table": "film", "columns": ["film_id"]}}]}})j")));
+  EXPECT_NE(std::string::npos, text(r, "").find("CONSTRAINT fk_r2 FOREIGN KEY (film_id) REFERENCES sakila.Film (film_id)"))
+      << text(r, "");
+}
+
+TEST(Schema_edit_referenced, replace_table_changing_the_target) {
+  // e4: the foreign key goes to sakila.language.
+  const auto r = ok(edit(k_xfk, {}, xfk_request(R"j({"op": "replace_table", "table": {"name": "customer",
+      "columns": [{"name": "id", "type": "INT", "nullable": false}, {"name": "film_id", "type": "SMALLINT UNSIGNED"}],
+      "indexes": [{"kind": "primary", "columns": ["id"]}],
+      "foreign_keys": [{"name": "fk_ref", "columns": ["film_id"], "references": {"schema": "sakila", "table": "language", "columns": ["language_id"]}}]}})j")));
+  const std::string sql = migration(r).empty() ? "" : migration(r).back();
+  EXPECT_NE(std::string::npos, sql.find("REFERENCES `sakila`.`language` (`language_id`)")) << sql;
+  EXPECT_NE(std::string::npos, text(r, "").find("REFERENCES sakila.language (language_id)")) << text(r, "");
+}
+
+TEST(Schema_edit_referenced, edits_that_keep_or_drop_one) {
+  // e5, e7, e8, e9 with the referenced schemas given.
+  ok(edit(k_xfk, {}, xfk_request(R"j({"op": "drop_foreign_key", "table": "customer", "name": "fk_ref"})j")));
+  ok(edit(k_xfk, {}, xfk_request(R"j({"op": "replace_table", "table": {"name": "customer",
+      "columns": [{"name": "id", "type": "INT", "nullable": false}, {"name": "film_id", "type": "SMALLINT UNSIGNED"}, {"name": "note", "type": "VARCHAR(20)"}],
+      "indexes": [{"kind": "primary", "columns": ["id"]}],
+      "foreign_keys": [{"name": "fk_ref", "columns": ["film_id"], "references": {"schema": "sakila", "table": "film", "columns": ["film_id"]}}]}})j")));
+  ok(edit(k_xfk, {}, xfk_request(R"j({"op": "add_column", "table": "customer", "column": {"name": "note", "type": "VARCHAR(20)"}})j")));
+  ok(edit(k_xfk, {}, xfk_request(R"j({"op": "rename_column", "table": "customer", "column": "film_id", "new_name": "movie_id"})j")));
+}
+
+TEST(Schema_edit_referenced, lookups_that_fail) {
+  // e6: an unqualified target is the request's schema only.
+  EXPECT_EQ("unknown-object: there is no table `film` to reference",
+            refused(edit(k_xfk, {}, xfk_request(R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_x",
+                "columns": ["film_id"], "references": {"schema": null, "table": "film", "columns": ["film_id"]}}})j"))));
+  EXPECT_EQ("unknown-object: there is no table `nosuch` to reference",
+            refused(edit(k_xfk, {}, xfk_request(R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_x",
+                "columns": ["film_id"], "references": {"schema": "sakila", "table": "nosuch", "columns": ["film_id"]}}})j"))));
+  EXPECT_EQ("unknown-object: table `Film` has no column `nope` to reference",
+            refused(edit(k_xfk, {}, xfk_request(R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_x",
+                "columns": ["film_id"], "references": {"schema": "sakila", "table": "film", "columns": ["nope"]}}})j"))));
+  EXPECT_EQ("unknown-object: there is no table `film` to reference",
+            refused(edit(k_xfk, {}, xfk_request(R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_x",
+                "columns": ["film_id"], "references": {"schema": "other", "table": "film", "columns": ["film_id"]}}})j"))));
+}
+
+TEST(Schema_edit_referenced, a_table_of_the_script_comes_first) {
+  // The script's sakila.film has no column `title`; the declared one has.
+  const std::string script = k_xfk + "CREATE TABLE sakila.film (film_id SMALLINT UNSIGNED NOT NULL PRIMARY KEY);\n";
+  EXPECT_EQ("unknown-object: table `film` has no column `title` to reference",
+            refused(edit(script, {}, xfk_request(R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_x",
+                "columns": ["film_id"], "references": {"schema": "sakila", "table": "film", "columns": ["title"]}}})j"))));
+  // Written as the script spells it.
+  const auto r = ok(edit(script, {}, xfk_request(k_fk_to_film)));
+  EXPECT_NE(std::string::npos, migration(r).back().find("REFERENCES `sakila`.`film` (`film_id`)")) << migration(r).back();
+  // A table the script does not create in that schema is still found.
+  ok(edit(script, {}, xfk_request(R"j({"op": "add_foreign_key", "table": "ordr", "foreign_key": {"name": "fk_l",
+      "columns": ["film_id"], "references": {"schema": "sakila", "table": "language", "columns": ["language_id"]}}})j")));
+}
+
+TEST(Schema_edit_referenced, a_table_of_the_same_name_in_the_script_is_not_the_target) {
+  // shop.film's film_id is not what customer's foreign key into sakila.film uses.
+  const std::string script = k_xfk + "CREATE TABLE film (id INT NOT NULL PRIMARY KEY, film_id SMALLINT UNSIGNED);\n";
+  const auto r = ok(edit(script, {}, xfk_request(R"j({"op": "drop_column", "table": "film", "column": "film_id"})j")));
+  EXPECT_EQ(std::vector<std::string>{"ALTER TABLE `film` DROP COLUMN `film_id`"}, migration(r));
+}
+
+TEST(Schema_edit_referenced, bad_requests) {
+  const auto bad = [](const std::string &referenced) {
+    return refused(edit(k_xfk, {}, xfk_request(k_fk_to_film, referenced)));
+  };
+  EXPECT_EQ("bad-request: \"referenced_schemas\" of the request is not an array", bad("{}"));
+  EXPECT_EQ("bad-request: \"name\" of an entry of \"referenced_schemas\" is empty", bad(R"j([{"name": ""}])j"));
+  EXPECT_EQ("bad-request: an entry of \"referenced_schemas\" has no \"name\"", bad(R"j([{"tables": []}])j"));
+  EXPECT_EQ("bad-request: an entry of \"referenced_schemas\" is not an object", bad(R"j(["sakila"])j"));
+  EXPECT_EQ("bad-request: referenced schema `Shop` is the request's own schema", bad(R"j([{"name": "Shop"}])j"));
+  EXPECT_EQ("bad-request: \"referenced_schemas\" names `Sakila` twice", bad("[" + k_sakila + R"j(, {"name": "Sakila"}])j"));
+  EXPECT_EQ("bad-request: \"tables\" of referenced schema `sakila` is not an array", bad(R"j([{"name": "sakila", "tables": {}}])j"));
+  EXPECT_EQ("bad-request: a table of referenced schema `sakila` has no \"name\"", bad(R"j([{"name": "sakila", "tables": [{}]}])j"));
+  EXPECT_EQ("bad-request: referenced schema `sakila` has two tables `FILM`",
+            bad(R"j([{"name": "sakila", "tables": [{"name": "film"}, {"name": "FILM"}]}])j"));
+  EXPECT_EQ("bad-request: a column of table `sakila`.`film` has no \"name\"",
+            bad(R"j([{"name": "sakila", "tables": [{"name": "film", "columns": [{"type": "INT"}]}]}])j"));
+  // null and [] are none.
+  EXPECT_EQ("unknown-object: there is no table `film` to reference", bad("null"));
+  EXPECT_EQ("unknown-object: there is no table `film` to reference", bad("[]"));
+}
+
+}  // namespace
 }  // namespace mdbls

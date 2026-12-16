@@ -449,6 +449,9 @@ std::string edit_ops_json() {
   // The add ops take `at` and `form`.
   w.Key("placement");
   w.Bool(true);
+  // The request's referenced_schemas are understood.
+  w.Key("referenced_schemas");
+  w.Bool(true);
   w.EndObject();
   return buf.GetString();
 }
@@ -538,7 +541,8 @@ bool option_name(std::string_view key) {
 // Reads the members of request objects, stopping at the first problem.
 class Json_reader {
  public:
-  explicit Json_reader(size_t edit) : m_edit(edit) {}
+  // `edit`: the edit read, or none for the request's own members.
+  explicit Json_reader(std::optional<size_t> edit) : m_edit(edit) {}
 
   const std::optional<Edit_error> &bad() const { return m_bad; }
   bool ok() const { return !m_bad; }
@@ -673,7 +677,7 @@ class Json_reader {
   }
 
  private:
-  size_t m_edit;
+  std::optional<size_t> m_edit;
   std::optional<Edit_error> m_bad;
 };
 
@@ -1114,6 +1118,46 @@ static std::optional<Edit_at> read_at(Json_reader &r, const Json &v, const std::
   return out;
 }
 
+namespace {
+
+// The request's referenced_schemas (see Edit_request).
+std::optional<Edit_error> read_referenced_schemas(const Json &d, const std::string &own, Catalog *out) {
+  Json_reader r(std::nullopt);
+  std::vector<Schema> schemas;
+  const auto name = [&](const Json &o, std::string *to, const std::string &what) {
+    if (!o.IsObject()) return r.fail(what + " is not an object");
+    r.str(o, "name", to, true, what);
+  };
+  r.array(d, "referenced_schemas", "the request", [&](const Json &x, size_t) {
+    Schema s;
+    name(x, &s.name, "an entry of \"referenced_schemas\"");
+    if (!r.ok()) return;
+    const std::string what = "referenced schema `" + s.name + "`";
+    if (!own.empty() && iequals(s.name, own)) return r.fail(what + " is the request's own schema");
+    for (const auto &o : schemas) {
+      if (iequals(o.name, s.name)) return r.fail("\"referenced_schemas\" names `" + s.name + "` twice");
+    }
+    r.array(x, "tables", what, [&](const Json &tj, size_t) {
+      Table t;
+      name(tj, &t.name, "a table of " + what);
+      if (!r.ok()) return;
+      if (s.table(t.name) != nullptr) return r.fail(what + " has two tables `" + t.name + "`");
+      const std::string tw = "table `" + s.name + "`.`" + t.name + "`";
+      r.array(tj, "columns", tw, [&](const Json &cj, size_t) {
+        Column c;
+        name(cj, &c.name, "a column of " + tw);
+        t.columns.push_back(std::move(c));
+      });
+      s.tables.push_back(std::move(t));
+    });
+    schemas.push_back(std::move(s));
+  });
+  if (r.ok()) *out = Catalog::from_schemas(std::move(schemas));
+  return r.bad();
+}
+
+}  // namespace
+
 std::variant<Edit_request, Edit_error> parse_edit_request(std::string_view json) {
   rapidjson::Document d;
   d.Parse(json.data(), json.size());
@@ -1135,6 +1179,7 @@ std::variant<Edit_request, Edit_error> parse_edit_request(std::string_view json)
     if (!d["merge_alters"].IsBool()) return error(std::nullopt, "bad-request", "\"merge_alters\" is not a boolean");
     out.merge_alters = d["merge_alters"].GetBool();
   }
+  if (auto err = read_referenced_schemas(d, out.schema, &out.referenced_schemas)) return *err;
   size_t i = 0;
   for (const auto &e : d["edits"].GetArray()) {
     if (!e.IsObject() || !e.HasMember("op") || !e["op"].IsString()) {
@@ -3800,8 +3845,33 @@ class Editor {
              std::any_of(also.begin(), also.end(), [&](const Foreign_key &f) { return iequals(f.name, n); });
     });
   }
+  // The table foreign key `fk` of table `t` references, and whether it is
+  // one of the request's referenced schemas: a qualified target the script
+  // does not create is looked up there; an unqualified one never is.
+  std::pair<const Table *, bool> fk_target(const Table &t, const Foreign_key &fk) const {
+    if (fk.ref_schema.empty()) {
+      if (iequals(fk.ref_table, t.name)) return {&t, false};
+      return {lookup().table(fk.ref_table).second, false};
+    }
+    if (const Schema *s = outline().catalog.find(fk.ref_schema)) {
+      if (const Table *x = s->table(fk.ref_table)) return {x, false};
+    }
+    if (iequals(fk.ref_table, t.name) && home() != nullptr && iequals(home()->name, fk.ref_schema)) return {&t, false};
+    if (const Schema *s = m_request.referenced_schemas.find(fk.ref_schema)) return {s->table(fk.ref_table), true};
+    return {nullptr, false};
+  }
+  // A foreign key into a referenced schema names its schema and table as
+  // the declaration spells them.
+  void declared_spelling(const Table &t, Foreign_key &fk) const {
+    const auto [ref, referenced] = fk_target(t, fk);
+    if (ref == nullptr || !referenced) return;
+    fk.ref_schema = m_request.referenced_schemas.find(fk.ref_schema)->name;
+    fk.ref_table = ref->name;
+  }
   // `e` with a name for each key it creates without one: the script and
-  // the server then agree on it, and a later drop can name it.
+  // the server then agree on it, and a later drop can name it.  A foreign
+  // key into a referenced schema is first spelt as declared, which its
+  // name follows.
   Schema_edit with_key_names(const Schema_edit &e) const {
     Schema_edit out = e;
     if (out.new_table) {
@@ -3810,6 +3880,7 @@ class Editor {
         if (ix.kind != "primary" && ix.name.empty()) ix.name = index_name(t.indexes, ix);
       }
       for (auto &fk : t.foreign_keys) {
+        declared_spelling(t, fk);
         if (fk.name.empty()) fk.name = foreign_key_name(t.name, fk, t.foreign_keys);
       }
     }
@@ -3817,8 +3888,9 @@ class Editor {
     if (table != nullptr && out.new_index && out.new_index->kind != "primary" && out.new_index->name.empty()) {
       out.new_index->name = index_name(table->indexes, *out.new_index);
     }
-    if (table != nullptr && out.new_foreign_key && out.new_foreign_key->name.empty()) {
-      out.new_foreign_key->name = foreign_key_name(table->name, *out.new_foreign_key, {});
+    if (table != nullptr && out.new_foreign_key) {
+      declared_spelling(*table, *out.new_foreign_key);
+      if (out.new_foreign_key->name.empty()) out.new_foreign_key->name = foreign_key_name(table->name, *out.new_foreign_key, {});
     }
     return out;
   }
@@ -3881,11 +3953,21 @@ class Editor {
   std::vector<std::pair<const Table *, const Foreign_key *>> foreign_keys_using(const Table &table,
                                                                                  const std::string &column) const {
     std::vector<std::pair<const Table *, const Foreign_key *>> out;
-    for (const Schema *s : lookup().schemas()) {
+    const std::vector<const Schema *> schemas = lookup().schemas();
+    // The schema of `table`: a foreign key qualified with another one (a
+    // referenced schema's table of the same name) does not use it.
+    const Schema *home_of = nullptr;
+    for (const Schema *s : schemas) {
+      for (const auto &x : s->tables) {
+        if (&x == &table) home_of = s;
+      }
+    }
+    for (const Schema *s : schemas) {
       for (const auto &x : s->tables) {
         for (const auto &fk : x.foreign_keys) {
           const bool own = &x == &table && names(fk.columns, column);
-          const bool refs = iequals(fk.ref_table, table.name) && names(fk.ref_columns, column);
+          const bool refs = iequals(fk.ref_table, table.name) && names(fk.ref_columns, column) &&
+                            (fk.ref_schema.empty() || home_of == nullptr || iequals(fk.ref_schema, home_of->name));
           if (own || refs) out.push_back({&x, &fk});
         }
       }
@@ -3901,15 +3983,7 @@ class Editor {
         return error(i, "unknown-object", "table `" + t.name + "` has no column `" + c + "`");
       }
     }
-    const Table *ref = nullptr;
-    if (iequals(fk.ref_table, t.name) && fk.ref_schema.empty()) {
-      ref = &t;
-    } else if (!fk.ref_schema.empty()) {
-      if (const Schema *s = outline().catalog.find(fk.ref_schema)) ref = s->table(fk.ref_table);
-      if (ref == nullptr && iequals(fk.ref_table, t.name) && home() != nullptr && iequals(home()->name, fk.ref_schema)) ref = &t;
-    } else {
-      ref = lookup().table(fk.ref_table).second;
-    }
+    const Table *ref = fk_target(t, fk).first;
     if (ref == nullptr) return error(i, "unknown-object", "there is no table `" + fk.ref_table + "` to reference");
     for (const auto &c : fk.ref_columns) {
       if (ref->column(c) == nullptr) {

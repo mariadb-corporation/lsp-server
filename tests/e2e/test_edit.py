@@ -148,6 +148,8 @@ class Edit_fixture(unittest.TestCase):
         # The request's merge_alters is understood, and the add ops' at and form.
         self.assertIs(listed["merge_alters"], True)
         self.assertIs(listed["placement"], True)
+        # And the request's referenced_schemas.
+        self.assertIs(listed["referenced_schemas"], True)
         # In any order of the arguments.
         self.assertEqual(subprocess.run([BINARY, "--ops", "edit"], capture_output=True, text=True).stdout,
                          answer.stdout)
