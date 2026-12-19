@@ -1133,6 +1133,38 @@ TEST(Schema_edit, modify_column_moves_in_alter_table) {
                   R"("after": "x")"));
 }
 
+// The Table Editor's pattern on a table ALTER TABLEs built: a move, then
+// a column added after the same one.  Each new statement goes after the
+// table's last one, so a later statement does not move the columns again.
+TEST(Schema_edit, modify_column_moves_then_add_column) {
+  const std::string script =
+      "CREATE TABLE `t` (`a` INT NOT NULL, `b` VARCHAR(20), PRIMARY KEY (`a`));\n"
+      "ALTER TABLE `t` ADD COLUMN `c` DATETIME, ADD KEY `ix_c` (`c`);\n"
+      "ALTER TABLE `t` ADD COLUMN (`d` DECIMAL(10,2) NOT NULL DEFAULT 0.00, `e` TEXT);\n";
+  const auto r = ok(edit(script, {}, request("", R"j({"op": "modify_column", "table": "t", "column": "a",
+      "new_column": {"name": "a", "type": "INT", "nullable": false}, "after": "e"},
+      {"op": "add_column", "table": "t", "column": {"name": "added", "type": "INT"}, "after": "e"})j")));
+  EXPECT_EQ(script + "ALTER TABLE `t` MODIFY COLUMN `a` INT NOT NULL AFTER `e`;\n"
+                     "ALTER TABLE `t` ADD COLUMN `added` INT AFTER `e`;\n",
+            text(r, ""));
+  const Table *t = table(r, "", "t");
+  ASSERT_NE(nullptr, t);
+  std::vector<std::string> names;
+  for (const auto &c : t->columns) names.push_back(c.name);
+  EXPECT_EQ((std::vector<std::string>{"b", "c", "d", "e", "added", "a"}), names);
+}
+
+// A column of ADD COLUMN (a INT, b INT) is dropped from the list; the last
+// one takes the clause.
+TEST(Schema_edit, drop_column_from_an_add_column_list) {
+  const std::string script = "CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (d INT, e TEXT), ADD COLUMN f INT;\n";
+  const auto r = ok(edit(script, {}, request("", R"j({"op": "drop_column", "table": "t", "column": "e"})j")));
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (d INT), ADD COLUMN f INT;\n", text(r, ""));
+  const auto r2 = ok(edit(script, {}, request("", R"j({"op": "drop_column", "table": "t", "column": "e"},
+      {"op": "drop_column", "table": "t", "column": "d"})j")));
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN f INT;\n", text(r2, ""));
+}
+
 TEST(Schema_edit, modify_column_move_requests) {
   const std::string script = "CREATE TABLE t (a INT, b INT, c INT);\n";
   auto refused = [&](const std::string &place, const std::string &name = "b") {

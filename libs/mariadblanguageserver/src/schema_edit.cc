@@ -4210,6 +4210,19 @@ class Editor {
     return c;
   }
 
+  // The last searched statement creating or altering `table` (at least
+  // `k`): a statement placing a column goes after it, so that no later
+  // statement of the table moves the columns again.
+  std::optional<size_t> last_statement_of(const Table &table, std::optional<size_t> k) {
+    const auto [schema, t] = lookup().table(table.name);
+    if (schema != nullptr && t != nullptr) {
+      for (const size_t x : statements_about("TABLE", t->name, schema->name)) {
+        if (!k || x > *k) k = x;
+      }
+    }
+    return k;
+  }
+
   std::optional<Edit_error> add_column(size_t i, const Schema_edit &e, Changes &changes) {
     const Table *table = lookup().table(e.table).second;
     if (table == nullptr) return error(i, "unknown-object", "there is no table `" + e.table + "`");
@@ -4248,7 +4261,7 @@ class Editor {
       // `after` is added by an ALTER TABLE: one more after that one.
       changes.clear();
       const Column *a = after.empty() ? nullptr : table->column(after);
-      const auto k = a != nullptr ? statement_of(a->origin) : statement_of(table->origin);
+      const auto k = last_statement_of(*table, a != nullptr ? statement_of(a->origin) : statement_of(table->origin));
       const std::string sql = st.kw("ALTER TABLE") + " " + st.id(table->name) + " " + st.kw("ADD COLUMN") + " " +
                               def + " " + place_sql(e.first, after, st);
       if (!k || !insert_statement(changes, k, laid_out(sql, st, false), st, false)) {
@@ -4414,7 +4427,10 @@ class Editor {
     if (!change(changes, m.range.begin, m.range.end, m.def)) return fail();
     const std::string sql = m.st.kw("ALTER TABLE") + " " + m.st.id(m.table.name) + " " + m.st.kw("MODIFY COLUMN") +
                             " " + m.def_alone + " " + place;
-    if (!insert_statement(changes, std::max(*after_k, m.k), laid_out(sql, m.st, false), m.st, false)) return fail();
+    if (!insert_statement(changes, last_statement_of(m.table, std::max(*after_k, m.k)), laid_out(sql, m.st, false), m.st,
+                          false)) {
+      return fail();
+    }
     return std::nullopt;
   }
 
@@ -4536,8 +4552,18 @@ class Editor {
           if (ch.empty()) continue;
           const int first = t.node(ch[0]).symbol;
           const uint32_t spec = find_in(t, item, gram().field_spec);
-          if ((first == gram().add_column || first == gram().CHANGE || first == gram().MODIFY_SYM) && spec != k_npos &&
-              iequals(name_of(t, child_of(t, spec, gram().field_ident)), name)) {
+          if (const uint32_t cols = child_of(t, item, gram().create_field_list);
+              first == gram().add_column && cols != k_npos) {
+            // ADD COLUMN (a INT, b INT): the column's item of the list, or
+            // the clause when it is the only one.
+            const auto fi = field_items(*p, cols);
+            for (size_t c = 0; c < fi.columns.size(); ++c) {
+              if (!iequals(fi.columns[c], name)) continue;
+              if (fi.ranges.size() == 1) gone.insert(j);
+              else if (!remove_items(changes, fi.ranges, {c}, &removed)) return fail();
+            }
+          } else if ((first == gram().add_column || first == gram().CHANGE || first == gram().MODIFY_SYM) &&
+                     spec != k_npos && iequals(name_of(t, child_of(t, spec, gram().field_ident)), name)) {
             gone.insert(j);
           } else if (first == gram().ALTER && child_of(t, item, gram().field_ident) != k_npos &&
                      iequals(name_of(t, child_of(t, item, gram().field_ident)), name)) {

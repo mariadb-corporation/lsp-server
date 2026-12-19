@@ -1143,6 +1143,28 @@ class Column_moves_on_a_server(Server_case):
         for t in ("customer", "orders"):
             self.assertEqual(self.show("migrated", t), self.show("edited", t), migration)
 
+    def test_moves_and_adds_on_a_table_alter_tables_built(self):
+        # The Table Editor's pattern: a move, then a column added after the
+        # same column; and a column dropped from an ADD COLUMN list.
+        script = ("CREATE TABLE `t` (`a` INT NOT NULL, `b` VARCHAR(20) DEFAULT NULL COMMENT 'bee',"
+                  " PRIMARY KEY (`a`)) ENGINE=InnoDB;\n"
+                  "ALTER TABLE `t` ADD COLUMN `c` DATETIME DEFAULT NULL, ADD KEY `ix_c` (`c`);\n"
+                  "ALTER TABLE `t` ADD COLUMN (`d` DECIMAL(10,2) NOT NULL DEFAULT 0.00, `e` TEXT);\n")
+        rows = "INSERT INTO t VALUES (1, 'b', NULL, 2.5, 'e');\n"
+        for edits in ([{"op": "modify_column", "table": "t", "column": "a",
+                        "new_column": {"name": "a", "type": "INT", "nullable": False}, "after": "e"},
+                       {"op": "add_column", "table": "t", "column": {"name": "added", "type": "INT"}, "after": "e"}],
+                      [{"op": "drop_column", "table": "t", "column": "e"},
+                       {"op": "modify_column", "table": "t", "column": "d",
+                        "new_column": {"name": "d", "type": "DECIMAL(10,2)", "nullable": False, "default": "0.00"},
+                        "first": True}]):
+            with self.subTest(edits=[e["op"] for e in edits]):
+                code, result, edited = edit_script(script, edits, merge_alters=True)
+                self.assertEqual(code, 0, result)
+                migration = migration_sql(result)
+                self.deploy_all({"migrated": script + rows + migration, "edited": edited})
+                self.assertEqual(self.show("migrated", "t"), self.show("edited", "t"), migration)
+
     def test_moves_in_alter_table_clauses(self):
         script = ("CREATE TABLE t (a INT, b INT, c INT);\n"
                   "ALTER TABLE t ADD COLUMN d INT AFTER a;\n"
