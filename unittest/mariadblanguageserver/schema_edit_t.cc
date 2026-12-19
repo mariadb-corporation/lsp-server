@@ -1121,6 +1121,23 @@ TEST(Schema_edit, modify_column_move_requests) {
   EXPECT_TRUE(d["column_moves"].GetBool());
 }
 
+// A column a foreign key uses keeps the key when its type stays: moved,
+// commented or made NOT NULL, MariaDB changes it with the key in place,
+// without copying the table to add the key back.
+TEST(Schema_edit, modify_column_keeps_foreign_keys_when_its_type_stays) {
+  const auto r = ok(edit(k_shop, {}, request("shop", R"j({"op": "modify_column", "table": "orders", "column": "customer_id",
+      "new_column": {"name": "customer_id", "type": "INT", "nullable": false, "comment": "who"}, "first": true},
+      {"op": "modify_column", "table": "customer", "column": "id",
+      "new_column": {"name": "id", "type": "INT", "nullable": false, "auto_increment": true}, "after": "name"})j")));
+  EXPECT_EQ((std::vector<std::string>{"ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT NOT NULL COMMENT 'who' FIRST",
+                                      "ALTER TABLE `customer` MODIFY COLUMN `id` INT NOT NULL AUTO_INCREMENT AFTER `name`"}),
+            migration(r));
+  // A new type, or a rename, still takes the keys off and back.
+  const auto r2 = ok(edit(k_shop, {}, request("shop", R"j({"op": "modify_column", "table": "orders", "column": "customer_id",
+      "new_column": {"name": "client_id", "type": "INT", "nullable": false}})j")));
+  EXPECT_EQ(3u, migration(r2).size());
+}
+
 TEST(Schema_edit, modify_column_used_by_foreign_keys) {
   // MariaDB refuses to change a column a foreign key uses (1833): the keys
   // go before and come back after.

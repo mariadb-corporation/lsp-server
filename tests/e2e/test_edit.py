@@ -1112,6 +1112,31 @@ class Column_moves_on_a_server(unittest.TestCase):
         self.assertEqual([m["sql"] for m in result["migration"]],
                          ["ALTER TABLE `t` MODIFY COLUMN `d` INT FIRST, MODIFY COLUMN `c` INT AFTER `d`"])
 
+    def test_foreign_key_columns_move_with_their_keys(self):
+        # A move keeps the type: no DROP FOREIGN KEY and ADD CONSTRAINT
+        # around it, also with foreign_key_checks=1.
+        script = ("CREATE TABLE customer (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, name VARCHAR(10));\n"
+                  "CREATE TABLE orders (id INT PRIMARY KEY, note TEXT, customer_id INT NOT NULL,\n"
+                  "  CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customer (id));\n")
+        edits = [{"op": "modify_column", "table": "orders", "column": "customer_id",
+                  "new_column": {"name": "customer_id", "type": "INT", "nullable": False}, "first": True},
+                 {"op": "modify_column", "table": "customer", "column": "id",
+                  "new_column": {"name": "id", "type": "INT", "nullable": False, "auto_increment": True},
+                  "after": "name"}]
+        code, result, edited = edit_script(script, edits, merge_alters=True)
+        self.assertEqual(code, 0, result)
+        self.assertEqual([m["sql"] for m in result["migration"]], [
+            "ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT NOT NULL FIRST",
+            "ALTER TABLE `customer` MODIFY COLUMN `id` INT NOT NULL AUTO_INCREMENT AFTER `name`"])
+        migration = "".join(m["sql"] + ";\n" for m in result["migration"])
+        self.deploy("migrated", script + "INSERT INTO customer VALUES (1, 'a'); INSERT INTO orders VALUES (1, 'x', 1);\n"
+                    + migration)
+        self.deploy("edited", edited)
+        for t in ("customer", "orders"):
+            shown = [re.sub(r" AUTO_INCREMENT=\d+", "", self.server.query("SHOW CREATE TABLE %s.`%s`" % (d, t)))
+                     for d in ("migrated", "edited")]
+            self.assertEqual(shown[0], shown[1], migration)
+
     def test_moves_in_alter_table_clauses(self):
         script = ("CREATE TABLE t (a INT, b INT, c INT);\n"
                   "ALTER TABLE t ADD COLUMN d INT AFTER a;\n"

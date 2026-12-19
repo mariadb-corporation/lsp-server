@@ -4248,9 +4248,19 @@ class Editor {
       return error(i, "name-taken", "table `" + table_name + "` has a column `" + nc.name + "`");
     }
     // The foreign keys using the column go before the change and come back
-    // after it (MariaDB refuses to change such a column: 1833).
+    // after it: MariaDB refuses to change the type of such a column (1833).
+    // It keeps them through a change of anything else (place, comment,
+    // nullability; MariaDB 12.3), where dropping them would only force a
+    // copy of the table to add them back.
+    auto same = [](const std::optional<std::string> &a, const std::optional<std::string> &b) {
+      return a.has_value() == b.has_value() && (!a || iequals(*a, *b));
+    };
+    const bool same_type = !renamed && iequals(collapse(column->type), collapse(nc.type)) &&
+                           same(column->charset, nc.charset) && same(column->collation, nc.collation);
     std::vector<std::pair<std::string, Foreign_key>> fks;  // (table, key), copied: the rename rebuilds
-    for (const auto &[x, fk] : foreign_keys_using(*table, old_name)) fks.push_back({x->name, *fk});
+    for (const auto &[x, fk] : foreign_keys_using(*table, old_name)) {
+      if (!same_type) fks.push_back({x->name, *fk});
+    }
     m_old_name = old_name;
     if (renamed) {
       const auto id = resolve(column->origin, Target_kind::column);
