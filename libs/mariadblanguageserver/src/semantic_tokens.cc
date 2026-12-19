@@ -122,6 +122,29 @@ Lexed lex(std::string_view sql, const Statement_mode &mode, Parser_cache &cache,
   return out;
 }
 
+// CREATE [OR REPLACE] REST [DATA] [MAPPING] VIEW|PROCEDURE|FUNCTION and
+// ALTER REST ...: the statements whose @INSERT, @SORTABLE and the like are
+// annotations (mrs_annotation in the grammar), not user variables.
+bool has_rest_annotations(const Lexed &lexed) {
+  size_t k = 0;
+  const auto at = [&](const char *name) {
+    return k < lexed.count && std::strcmp(lexed.tokens[k].name, name) == 0;
+  };
+  if (at("CREATE")) {
+    ++k;
+    if (at("OR_SYM")) k += 2;
+  } else if (at("ALTER")) {
+    ++k;
+  } else {
+    return false;
+  }
+  if (!at("REST_SYM")) return false;
+  ++k;
+  if (at("DATA_SYM")) ++k;
+  if (at("MAPPING_SYM")) ++k;
+  return at("VIEW_SYM") || at("PROCEDURE_SYM") || at("FUNCTION_SYM");
+}
+
 }  // namespace
 
 std::span<const char *const> semantic_token_types() { return k_types; }
@@ -143,6 +166,7 @@ void statement_semantic_tokens(std::string_view text, const Statement_index &ind
     return;
   }
 
+  const bool rest = has_rest_annotations(lexed);
   uint32_t gap_from = s.begin;
   const char *prev = nullptr;  // the previous token's name
   uint32_t prev_end = 0;
@@ -157,8 +181,10 @@ void statement_semantic_tokens(std::string_view text, const Statement_index &ind
     const char first = begin < end ? text[begin] : '\0';
     std::optional<Semantic_token> tok;
 
+    // An '@' right after a name is that of user@host, except for the
+    // annotations of REST statements (id@SORTABLE).
     if (t.name[0] == '\'' && std::strcmp(t.name, "'@'") == 0 &&
-        !(prev != nullptr && prev_end == begin)) {
+        (rest || !(prev != nullptr && prev_end == begin))) {
       // @var, @'var', @@var, @@session.var: one variable token.
       size_t j = k + 1;
       uint8_t modifiers = 0;
@@ -172,7 +198,9 @@ void statement_semantic_tokens(std::string_view text, const Statement_index &ind
       }
       if (j < lexed.count && lexed.tokens[j].byte_start == lexed.tokens[j - 1].byte_end) {
         end = s.begin + static_cast<uint32_t>(lexed.tokens[j].byte_end);
-        out->push_back({begin, end, Token_type::variable, modifiers});
+        const bool annotation = rest && j == k + 1;  // @name, not @@name
+        out->push_back({begin, end, annotation ? Token_type::keyword : Token_type::variable,
+                        modifiers});
         gap_from = end;
         prev = lexed.tokens[j].name;
         prev_end = end;

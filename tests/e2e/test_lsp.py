@@ -345,6 +345,33 @@ class Features(Lsp_test):
             "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 4}}})
         self.assertIn((1, 0, "FROM", "keyword"), decode_tokens(text2, rng["data"]))
 
+    def test_highlight_needs_no_document(self):
+        c = self.client
+        c.initialize({"semanticTokensFullLimit": 80})
+
+        def highlight(text, **params):
+            return decode_tokens(text, c.request("mariadb/highlight",
+                                                 {"text": text, **params})["data"])
+
+        self.assertEqual(highlight("SELECT \"ä\", 'ö' -- c\nFROM t;"), [
+            (0, 0, "SELECT", "keyword"), (0, 7, "\"ä\"", "string"), (0, 12, "'ö'", "string"),
+            (0, 16, "-- c", "comment"), (1, 0, "FROM", "keyword")])
+        # ANSI_QUOTES: "ä" is a name, which has no token.
+        self.assertEqual(highlight("SELECT \"ä\";", sqlMode="ANSI_QUOTES"),
+                         [(0, 0, "SELECT", "keyword")])
+        self.assertIn((0, 51, "@INSERT", "keyword"), highlight(
+            "CREATE REST VIEW /a ON SERVICE /s SCHEMA /d AS d.t @INSERT { id: id };"))
+        # A connection never read starts no reading; an unknown sql_mode
+        # leaves its statements without tokens, the request does not fail.
+        highlight("SELECT 1;", connection="mysql://u@h:3306")
+        highlight("SELECT 1;", sqlMode="NO_SUCH_MODE")
+        self.assertIsNone(c.request("mariadb/highlight", {"text": "x" * 81}))
+        with self.assertRaises(Lsp_error) as e:
+            c.request("mariadb/highlight", {})
+        self.assertEqual(e.exception.code, -32602)
+        self.assertFalse([m for _, m in c.notifications
+                          if m.get("method") == "textDocument/publishDiagnostics"])
+
     def test_cancel(self):
         c = self.client
         c.initialize()

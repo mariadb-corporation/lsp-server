@@ -86,6 +86,26 @@ TEST(Semantic_tokens, user_host_is_not_a_variable_and_tables_are_not_functions) 
   EXPECT_EQ(got, want);
 }
 
+TEST(Semantic_tokens, rest_annotations_are_keywords) {
+  std::vector<Seen> got;
+  for (const auto &t : tokens("CREATE OR REPLACE REST VIEW /a ON SERVICE /s SCHEMA /d AS d.t "
+                              "@INSERT @UPDATE { id: id @SORTABLE, n: n@NOCHECK };\n"
+                              "CREATE REST DATA MAPPING VIEW /b ON SERVICE /s SCHEMA /d AS d.u "
+                              "@DELETE;\nSELECT @v;\nUPDATE rest SET a = @w;")) {
+    if (t.text.find('@') != std::string::npos) got.push_back(t);
+  }
+  const std::vector<Seen> want = {
+      {"@INSERT", "keyword", false},
+      {"@UPDATE", "keyword", false},
+      {"@SORTABLE", "keyword", false},
+      {"@NOCHECK", "keyword", false},
+      {"@DELETE", "keyword", false},
+      {"@v", "variable", false},
+      {"@w", "variable", false},
+  };
+  EXPECT_EQ(got, want);
+}
+
 TEST(Semantic_tokens, versioned_comments_and_comment_statements) {
   const auto got = tokens("# head\n/*!40101 SET x=1 */;\n");
   const std::vector<Seen> want = {
