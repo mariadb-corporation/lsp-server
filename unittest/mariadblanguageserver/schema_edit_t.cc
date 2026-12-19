@@ -1098,9 +1098,11 @@ TEST(Schema_edit, modify_column_moves_in_alter_table) {
       {"op": "modify_column", "table": "t", "column": "b", "new_column": {"name": "b", "type": "BIGINT"}, "first": true})j")));
   EXPECT_EQ(
       "CREATE TABLE t (a INT, b INT, c INT);\n"
-      "ALTER TABLE t ADD COLUMN d INT FIRST;\n"
+      "ALTER TABLE t ADD COLUMN d INT AFTER a;\n"
       "ALTER TABLE t CHANGE c c3 INT AFTER d;\n"
-      "ALTER TABLE t MODIFY b BIGINT FIRST;\n",
+      "ALTER TABLE t MODIFY b BIGINT;\n"
+      "ALTER TABLE t MODIFY COLUMN d INT FIRST;\n"
+      "ALTER TABLE t MODIFY COLUMN b BIGINT FIRST;\n",
       text(r, ""));
   EXPECT_EQ((std::vector<std::string>{"ALTER TABLE `t` CHANGE COLUMN `c2` `c3` INT AFTER `d`",
                                       "ALTER TABLE `t` MODIFY COLUMN `d` INT FIRST",
@@ -1163,6 +1165,44 @@ TEST(Schema_edit, drop_column_from_an_add_column_list) {
   const auto r2 = ok(edit(script, {}, request("", R"j({"op": "drop_column", "table": "t", "column": "e"},
       {"op": "drop_column", "table": "t", "column": "d"})j")));
   EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN f INT;\n", text(r2, ""));
+}
+
+// Clauses that place a column AFTER the dropped one place it where the
+// dropped column was: after the column before it then, or FIRST.
+TEST(Schema_edit, drop_column_moves_places_after_it) {
+  auto dropped = [](const std::string &script, const std::string &column) {
+    return text(ok(edit(script, {}, request("", R"j({"op": "drop_column", "table": "t", "column": ")j" + column +
+                                                     R"j("})j"))),
+                "");
+  };
+  EXPECT_EQ("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN f INT AFTER a;\n",
+            dropped("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN e INT AFTER a;\n"
+                    "ALTER TABLE t ADD COLUMN f INT AFTER e;\n",
+                    "e"));
+  EXPECT_EQ("CREATE TABLE t (b INT, c INT);\nALTER TABLE t MODIFY COLUMN c INT FIRST;\n",
+            dropped("CREATE TABLE t (a INT, b INT, c INT);\nALTER TABLE t MODIFY COLUMN c INT AFTER a;\n", "a"));
+  // In the same statement, the place the clauses before it left.
+  EXPECT_EQ("CREATE TABLE t (a INT, b INT, c INT);\nALTER TABLE t MODIFY COLUMN b INT AFTER a, ADD COLUMN f INT AFTER b;\n",
+            dropped("CREATE TABLE t (a INT, b INT, c INT);\n"
+                    "ALTER TABLE t ADD COLUMN e INT AFTER a, MODIFY COLUMN b INT AFTER a, ADD COLUMN f INT AFTER e;\n",
+                    "e"));
+}
+
+// A later clause placing a column AFTER the moved one would follow it to
+// its new place: the move goes in a statement after them.
+TEST(Schema_edit, modify_column_moves_an_anchor_of_later_clauses) {
+  const auto r = ok(edit("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN c INT AFTER b;\n", {},
+                         request("", R"j({"op": "modify_column", "table": "t", "column": "b",
+      "new_column": {"name": "b", "type": "INT"}, "first": true})j")));
+  EXPECT_EQ("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN c INT AFTER b;\n"
+            "ALTER TABLE t MODIFY COLUMN b INT FIRST;\n",
+            text(r, ""));
+  // A dropped anchor of a MODIFY: its place leaves the moved column out.
+  const auto d = ok(edit("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN c INT FIRST;\n"
+                         "ALTER TABLE t MODIFY c INT AFTER a;\n",
+                         {}, request("", R"j({"op": "drop_column", "table": "t", "column": "a"})j")));
+  EXPECT_EQ("CREATE TABLE t (b INT);\nALTER TABLE t ADD COLUMN c INT FIRST;\nALTER TABLE t MODIFY c INT FIRST;\n",
+            text(d, ""));
 }
 
 TEST(Schema_edit, modify_column_move_requests) {

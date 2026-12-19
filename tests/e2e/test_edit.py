@@ -1172,17 +1172,26 @@ class Column_moves_on_a_server(Server_case):
                   "ALTER TABLE t MODIFY b INT;\n")
         columns = {"c": "INT", "a": "INT", "d": "INT", "b": "INT"}
         # In its own clause; after a column a later statement defines (a
-        # MODIFY of its own after that statement: cdba).
-        for order in (list("cabd"), list("cbad"), list("bcad"), list("cdba")):
+        # MODIFY of its own after that statement: cdba); first where the
+        # later MODIFY c FIRST would put `c` before it (dcab, abcd: a MODIFY
+        # of its own after that statement too).
+        for order in (list("cabd"), list("cbad"), list("bcad"), list("cdba"), list("dcab"), list("abcd")):
             with self.subTest(order="".join(order)):
                 self.check(script, columns, order)
-        # First in its own definition (`d` in its ADD COLUMN, `a` in the
-        # CREATE TABLE): the later MODIFY c FIRST still puts `c` before it,
-        # which the self-check sees.
-        for order in (list("dcab"), list("abcd")):
-            code, result, _ = edit_script(script, self.moves(columns, order))
-            self.assertEqual(code, 1)
-            self.assertEqual(result["error"]["kind"], "self-check")
+
+    def test_drops_of_a_column_later_clauses_place_after(self):
+        script = ("CREATE TABLE t (a INT, b INT, c INT);\n"
+                  "ALTER TABLE t ADD COLUMN e INT AFTER a, MODIFY COLUMN b INT AFTER a, ADD COLUMN f INT AFTER e;\n"
+                  "ALTER TABLE t ADD COLUMN g INT FIRST;\n"
+                  "ALTER TABLE t MODIFY g INT AFTER a;\n")
+        rows = "INSERT INTO t (a, b, c) VALUES (1, 2, 3);\n"
+        for dropped in ("a", "e"):
+            with self.subTest(dropped=dropped):
+                code, result, edited = edit_script(script, [{"op": "drop_column", "table": "t", "column": dropped}])
+                self.assertEqual(code, 0, result)
+                migration = migration_sql(result)
+                self.deploy_all({"migrated": script + rows + migration, "edited": edited})
+                self.assertEqual(self.show("migrated", "t"), self.show("edited", "t"), edited)
 
 if __name__ == "__main__":
     unittest.main()

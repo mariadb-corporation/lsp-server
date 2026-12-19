@@ -114,7 +114,7 @@ and how it is written ([Placement](#placement)).
 | `drop_table` | `table` | done | its `CREATE TABLE`, every `ALTER TABLE`, `CREATE INDEX` and `DROP INDEX` on it, its triggers, and `DROP TABLE` statements of it alone |
 | `add_column` | `table`, `column` (Column), `after` or `first` | done | an element of the `CREATE TABLE`, or an `ALTER TABLE ... ADD COLUMN ... AFTER` (below) |
 | `modify_column` | `table`, `column` (its name now), `new_column` (Column); `after` or `first` optional | done | the column's definition; a different `new_column.name` is also a rename, references included; `after` or `first` also moves it (below) |
-| `drop_column` | `table`, `column` | done | its definition (an item of an `ADD COLUMN (...)` list, or the clause when it is the list's last), its key parts in every index (an index left with none goes) and the `ALTER TABLE` changes of it |
+| `drop_column` | `table`, `column` | done | its definition (an item of an `ADD COLUMN (...)` list, or the clause when it is the list's last), its key parts in every index (an index left with none goes) and the `ALTER TABLE` changes of it; a later clause placing a column `AFTER` it goes where it was then: after the column before it, or `FIRST` |
 | `set_table_options` | `table`, `options` (`{name: value or null}`) | done | the `CREATE TABLE`'s options: a value replaces or adds one, null removes it |
 | `add_view` | `view` (View); `at`, `form` optional | done | a `CREATE VIEW` after the schema's last view, else its last table |
 | `drop_view` | `view` | done | its `CREATE VIEW`, `ALTER VIEW` and `DROP VIEW` statements of it alone |
@@ -219,9 +219,10 @@ has above it (a banner's comment lines not counted); no banner is written.
 - **A column** goes after `after`, first with `first`, else after the table's last column:
   as an element of the `CREATE TABLE` after its last column (before the keys), laid out as
   its neighbours are (a line of its own, the comma moved). When that column is one an
-  `ALTER TABLE ... ADD COLUMN` adds, the column goes into a new `ALTER TABLE t ADD COLUMN c
-  ... AFTER x` after the table's last `CREATE` or `ALTER TABLE` statement (so no later one
-  moves the columns again), and the outline shows it where it was asked for.
+  `ALTER TABLE ... ADD COLUMN` adds, or a later `ALTER TABLE` places a column at the same
+  place or moves `x`, the column goes into a new `ALTER TABLE t ADD COLUMN c ... AFTER x`
+  after the table's last `CREATE` or `ALTER TABLE` statement (so no later one moves the
+  columns again), and the outline shows it where it was asked for.
 - **`modify_column`** replaces the column's definition where its last definition is (the
   `CREATE TABLE`'s element, or an `ALTER TABLE ... MODIFY` or `CHANGE`); a column-level
   `PRIMARY KEY` or `UNIQUE` and the column's own `CHECK` stay.
@@ -229,16 +230,18 @@ has above it (a banner's comment lines not counted); no banner is written.
   edit runs, earlier edits' renames included) or `first: true`; both is `bad-request`, as is
   `after` naming the column itself (by its name now or its new one), and a column the table
   does not have is `unknown-object`. When `after` is defined before the column's last
-  definition (or the column goes first), that definition takes the place: its element of the
+  definition (or the column goes first), and no later `ALTER TABLE` moves the column or `x`,
+  places another column at the same place or one `AFTER` the column, that definition takes
+  the place: its element of the
   `CREATE TABLE` moves there, with the comments on its lines, or its `ALTER TABLE ... ADD
   COLUMN`, `MODIFY` or `CHANGE` clause gets `AFTER x` or `FIRST` in place of the one it has.
-  Otherwise (`after` defined later, or a column of `ADD COLUMN (a INT, b INT)`), as for
+  Otherwise (`after` defined later, such a later clause, or a column of `ADD COLUMN (a INT,
+  b INT)`), as for
   `add_column`, a new `ALTER TABLE t MODIFY COLUMN c ... AFTER x` (without the column's own
   `PRIMARY KEY` or `UNIQUE`) goes after the table's last `CREATE` or `ALTER TABLE`, and the column's
   definition changes where it is too (a foreign key of the script refuses a `MODIFY` of its
   type, 1833). Either way the
-  outline lists the column there. A place a later statement of the script undoes (a `MODIFY c
-  FIRST` after it) is refused by the self-check. The migration is the whole definition with
+  outline lists the column there. The migration is the whole definition with
   the place, `MODIFY COLUMN c ... AFTER x` or `FIRST`, also when only the place changes.
 - **`set_table_options`** changes the `CREATE TABLE`'s options; an option an `ALTER TABLE`
   sets later wins over it, so the self-check refuses such an edit. Option names are the
