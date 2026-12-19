@@ -30,7 +30,7 @@ error or an unreadable script or request.
 `edit ops:` line of `--help` lists the same, for people):
 
 ```json
-{"format": 1, "ops": ["rename_table", "rename_column", ...], "merge_alters": true, "placement": true, "referenced_schemas": true}
+{"format": 1, "ops": ["rename_table", "rename_column", ...], "merge_alters": true, "placement": true, "referenced_schemas": true, "column_moves": true}
 ```
 
 A binary that answers `--ops` also tags each migration statement (`action`, `object`, ...)
@@ -41,7 +41,9 @@ older one ignores it, as it ignores any member it does not know at the top level
 older binary refuses them as unknown members (`bad-request`), so send them only when it is
 listed. `referenced_schemas` is there when the binary understands the request member of that
 name ([Referenced schemas](#referenced-schemas)); an older one ignores it and refuses a
-foreign key into such a schema (`unknown-object`).
+foreign key into such a schema (`unknown-object`). `column_moves` is there when
+`modify_column` takes `after` and `first`; an older binary refuses them as unknown members
+(`bad-request`).
 
 ## Request
 
@@ -111,7 +113,7 @@ and how it is written ([Placement](#placement)).
 | `add_table` | `table` (Table); `at`, `form` optional | done | a `CREATE TABLE` after the schema's last one |
 | `drop_table` | `table` | done | its `CREATE TABLE`, every `ALTER TABLE`, `CREATE INDEX` and `DROP INDEX` on it, its triggers, and `DROP TABLE` statements of it alone |
 | `add_column` | `table`, `column` (Column), `after` or `first` | done | an element of the `CREATE TABLE`, or an `ALTER TABLE ... ADD COLUMN ... AFTER` (below) |
-| `modify_column` | `table`, `column` (its name now), `new_column` (Column) | done | the column's definition; a different `new_column.name` is also a rename, references included |
+| `modify_column` | `table`, `column` (its name now), `new_column` (Column); `after` or `first` optional | done | the column's definition; a different `new_column.name` is also a rename, references included; `after` or `first` also moves it (below) |
 | `drop_column` | `table`, `column` | done | its definition, its key parts in every index (an index left with none goes) and the `ALTER TABLE` changes of it |
 | `set_table_options` | `table`, `options` (`{name: value or null}`) | done | the `CREATE TABLE`'s options: a value replaces or adds one, null removes it |
 | `add_view` | `view` (View); `at`, `form` optional | done | a `CREATE VIEW` after the schema's last view, else its last table |
@@ -222,6 +224,17 @@ has above it (a banner's comment lines not counted); no banner is written.
 - **`modify_column`** replaces the column's definition where its last definition is (the
   `CREATE TABLE`'s element, or an `ALTER TABLE ... MODIFY` or `CHANGE`); a column-level
   `PRIMARY KEY` or `UNIQUE` and the column's own `CHECK` stay.
+- **A column moves** with `modify_column`'s `after` (a column of the table as it is when the
+  edit runs, earlier edits' renames included) or `first: true`; both is `bad-request`, as is
+  `after` naming the column itself (by its name now or its new one), and a column the table
+  does not have is `unknown-object`. Its element of the `CREATE TABLE` moves there, with the
+  comments on its lines, so the outline lists it there. Where its last definition is an
+  `ALTER TABLE ... ADD COLUMN`, `MODIFY` or `CHANGE` clause, that clause gets the place
+  (`AFTER x` or `FIRST`, in place of the one it has); a column of the `CREATE TABLE` cannot go
+  after one an `ALTER TABLE` adds, nor can a column of `ADD COLUMN (a INT, b INT)` move
+  (`unsupported`). A place a later statement of the script undoes (a `MODIFY c FIRST` after
+  it) is refused by the self-check. The migration is the whole definition with the place,
+  `MODIFY COLUMN c ... AFTER x` or `FIRST`, also when only the place changes.
 - **`set_table_options`** changes the `CREATE TABLE`'s options; an option an `ALTER TABLE`
   sets later wins over it, so the self-check refuses such an edit. Option names are the
   outline's (`engine`, `charset`, `collation`, `comment`, `auto_increment`, `row_format`,
@@ -404,8 +417,9 @@ confirms the drop.
 **Column order.** The columns end in the order sent. The fewest columns move: those outside
 the longest common order of the script's columns and the table sent's. Each moved column is a
 `modify_column` with its place, `MODIFY COLUMN c ... AFTER x` or `FIRST`, and its element of
-the `CREATE TABLE` moves with the comments on its lines. A column an `ALTER TABLE` defines, or
-one it would go after, cannot move there (`unsupported`, naming the column).
+the `CREATE TABLE` moves with the comments on its lines; a column an `ALTER TABLE` defines
+gets its place in that clause. A column of the `CREATE TABLE` cannot go after one an `ALTER
+TABLE` defines (`unsupported`, naming that column).
 
 **What no op changes** is refused with `unsupported`, naming it: a different `PARTITION BY`,
 `WITH SYSTEM VERSIONING`, `PERIOD FOR`, `TEMPORARY`, or row start or end column. So is a
@@ -547,7 +561,7 @@ Each statement says what it does, so a program need not read its SQL:
 | `add_routine` | the `CREATE PROCEDURE` or `FUNCTION` as written; with the note `routine-created` | `create` `procedure` or `function` |
 | `drop_table`, `drop_view`, `drop_routine` | `DROP TABLE t`, `DROP VIEW v`, `DROP PROCEDURE p` (or `FUNCTION`) | `drop` `table`, `view`, `procedure` or `function` |
 | `add_column` | `ALTER TABLE t ADD COLUMN c ...`, with `FIRST` or `AFTER x` when the request gave one | `add` `column` |
-| `modify_column` | `ALTER TABLE t MODIFY COLUMN c ...`, or `CHANGE COLUMN old new ...` when renamed; when foreign keys (of the table or of others) use the column, `ALTER TABLE x DROP FOREIGN KEY fk` for each before it and `ALTER TABLE x ADD CONSTRAINT fk FOREIGN KEY ...` after it, as MariaDB refuses to change such a column (error 1833); an unnamed key cannot be dropped by name (note `no-migration`) | `drop` `foreign_key` for each key dropped first, `alter` `column`, then `add` `foreign_key` for each added back |
+| `modify_column` | `ALTER TABLE t MODIFY COLUMN c ...`, or `CHANGE COLUMN old new ...` when renamed, with `FIRST` or `AFTER x` when the request gave one; when foreign keys (of the table or of others) use the column, `ALTER TABLE x DROP FOREIGN KEY fk` for each before it and `ALTER TABLE x ADD CONSTRAINT fk FOREIGN KEY ...` after it, as MariaDB refuses to change such a column (error 1833); an unnamed key cannot be dropped by name (note `no-migration`) | `drop` `foreign_key` for each key dropped first, `alter` `column`, then `add` `foreign_key` for each added back |
 | `drop_column` | `ALTER TABLE t DROP COLUMN c` | `drop` `column` |
 | `set_table_options` | `ALTER TABLE t ENGINE=... COMMENT='...'` with the options given a value; a removed option has no statement (note `no-migration`) | `alter` `table_options` |
 | `add_index` | `ALTER TABLE t ADD [UNIQUE\|FULLTEXT\|SPATIAL\|VECTOR] INDEX name (...)`, `ADD PRIMARY KEY (...)` | `add` `index` or `primary_key` |
@@ -594,6 +608,7 @@ statement applies wherever the two do, or is refused with 1845 or 1846):
 | adds a column, or renames one to it | names it in a key or `AFTER` | `ADD COLUMN c INT, ADD INDEX ic (c)`; `RENAME COLUMN a TO c, ADD COLUMN d INT AFTER c` |
 | changes a column in place (`MODIFY`) | names it in a key | `MODIFY COLUMN b BIGINT, ADD INDEX ib (b)` |
 | names a column in a key or `AFTER` | names it in a key or `AFTER` | `ADD COLUMN c INT AFTER a, ADD COLUMN d INT AFTER a` |
+| moves a column (`MODIFY` or `CHANGE` with `AFTER` or `FIRST`) | names it in `AFTER` | `MODIFY COLUMN d INT FIRST, MODIFY COLUMN c INT AFTER d`: each `AFTER` reads the table as the clauses before it left it |
 | renames a column away | adds a column of the old name | `RENAME COLUMN a TO c, ADD COLUMN a INT` |
 | drops an index or the primary key | adds one of the same kind and name | `DROP INDEX ia, ADD INDEX ia (a, b)`; `DROP PRIMARY KEY, ADD PRIMARY KEY (id, a)` |
 | drops a foreign key | drops the index of its name | `DROP FOREIGN KEY fk, DROP INDEX fk` |
@@ -669,7 +684,7 @@ A refused request writes no edits, whatever edits before the failing one did:
 
 | Kind | When |
 | --- | --- |
-| `bad-request` | the request is not JSON of format 1, a member is missing, empty, unknown or of the wrong type, a new name is too long, a routine name is ambiguous without `kind`, a column's type is not a MariaDB data type, or a definition does not parse; an add op's `at` or `form` that cannot be followed ([Placement](#placement)) |
+| `bad-request` | the request is not JSON of format 1, a member is missing, empty, unknown or of the wrong type, a new name is too long, a routine name is ambiguous without `kind`, a column's type is not a MariaDB data type, a definition does not parse, or `after` and `first` are both given or `after` names the column that moves; an add op's `at` or `form` that cannot be followed ([Placement](#placement)) |
 | `unsupported` | an op this binary does not do or does not know (a newer binary may), or a column added to a table whose columns the script does not list (`CREATE TABLE ... AS SELECT`, `LIKE`); for `replace_table`, a change no op makes (partitioning, system versioning, a period, `TEMPORARY`), a column to move that an `ALTER TABLE` defines, or the last column of a `CREATE TABLE` to drop |
 | `unknown-object` | the table, column, view, routine, trigger, event or sequence is not in the outline, nor the table or column a foreign key references, nor the column `after` names, nor a trigger's table (a view is not one) or the trigger its `order` names; `drop_trigger`'s `table` is not the trigger's |
 | `name-taken` | the new name is taken: by a table, view or sequence for a table, view or sequence (they share a namespace), by a column of the table, by a routine of the same kind, by an index of the table, by a foreign key of the schema, by a trigger or an event of the schema for a trigger or event; a second primary key (use `set_primary_key`); a change of case only is a rename |

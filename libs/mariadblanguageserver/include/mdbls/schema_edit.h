@@ -121,8 +121,8 @@ struct Schema_edit {
   std::optional<Table> new_table;
   // add_column: the column; modify_column: what `column` becomes.
   std::optional<Column> new_column;
-  // add_column, and modify_column as a step of replace_table: the column it
-  // goes after, or "", or first.
+  // add_column, modify_column: the column it goes after, or "", or first
+  // (modify_column: "" and not first leaves it where it is).
   std::string after;
   bool first = false;
   // modify_column as a step of replace_table: the column's CHECKs, in place

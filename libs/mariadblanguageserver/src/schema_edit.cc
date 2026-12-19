@@ -452,6 +452,9 @@ std::string edit_ops_json() {
   // The request's referenced_schemas are understood.
   w.Key("referenced_schemas");
   w.Bool(true);
+  // modify_column takes `after` and `first`.
+  w.Key("column_moves");
+  w.Bool(true);
   w.EndObject();
   return buf.GetString();
 }
@@ -1266,10 +1269,17 @@ std::variant<Edit_request, Edit_error> parse_edit_request(std::string_view json)
         if (se.new_column) names_to_check.push_back(se.new_column->name);
         break;
       case Edit_op::modify_column:
-        members({"op", "table", "column", "new_column"});
+        members({"op", "table", "column", "new_column", "after", "first"});
         name("table", &se.table);
         name("column", &se.column);
         if (const Json *c = object("new_column")) se.new_column = read_column(r, *c, "\"new_column\"");
+        name("after", &se.after, false);
+        r.boolean(e, "first", &se.first, what);
+        if (r.ok() && se.first && !se.after.empty()) r.fail(what + " has both \"after\" and \"first\"");
+        if (r.ok() && !se.after.empty() &&
+            (iequals(se.after, se.column) || (se.new_column && iequals(se.after, se.new_column->name)))) {
+          r.fail(what + " moves the column `" + se.column + "` after itself");
+        }
         if (se.new_column) names_to_check.push_back(se.new_column->name);
         break;
       case Edit_op::drop_column:
@@ -3045,6 +3055,25 @@ class Editor {
         if (i == 0) return false;
         b = items[i - 1].end;
         e = items[j].end;
+        // On lines of their own: the comma, and the lines of the items,
+        // so a comment after the comma stays with the item before.
+        const uint32_t lb = line_begin(t, items[i].begin);
+        const size_t comma = t.find(',', b);
+        if (own_line(t, items[i - 1]) && own_line(t, items[i]) && comma < lb &&
+            is_blank(t.substr(b, comma - b))) {
+          // The last item's line: blank after it, or its own comment.
+          const uint32_t le = line_end(t, e);
+          const std::string_view rest = trim(t.substr(e, le - e));
+          if (rest.empty() || rest.substr(0, 2) == "--" || rest.substr(0, 1) == "#") {
+            const uint32_t next = past_line_break(t, le);
+            const auto c = static_cast<uint32_t>(comma);
+            if (!change(changes, c, c + 1, "") || !change(changes, lb, next, "")) return false;
+            removed->push_back({c, c + 1});
+            removed->push_back({lb, next});
+            i = j + 1;
+            continue;
+          }
+        }
       }
       if (!change(changes, b, e, "")) return false;
       removed->push_back({b, e});
@@ -4208,6 +4237,9 @@ class Editor {
     if (column == nullptr) {
       return error(i, "unknown-object", "table `" + table->name + "` has no column `" + e.column + "`");
     }
+    if (!e.after.empty() && table->column(e.after) == nullptr) {
+      return error(i, "unknown-object", "table `" + table->name + "` has no column `" + e.after + "`");
+    }
     Column nc = *e.new_column;
     const std::string table_name = table->name;
     const std::string old_name = column->name;
@@ -4319,7 +4351,12 @@ class Editor {
       return std::nullopt;
     };
     const auto at = in_create(column);
-    if (!at) return unsupported(column.name);
+    if (!at) {
+      if (const auto k = statement_of(column.origin); k && (!ct || *k != ct->k)) {
+        return move_in_alter(i, table, column, *k, e, def, st, changes);
+      }
+      return unsupported(column.name);
+    }
     std::optional<size_t> after;
     if (!e.first) {
       const Column *a = table.column(e.after);
@@ -4329,6 +4366,52 @@ class Editor {
     }
     if (!move_item(changes, ct->items.ranges, *at, after, def, st.eol)) {
       return error(i, "self-check", "the column `" + column.name + "` cannot be moved");
+    }
+    return std::nullopt;
+  }
+
+  // Moves `column`, last defined by an ALTER TABLE ... ADD, MODIFY or
+  // CHANGE COLUMN of statement `k`: the clause gets the definition `def`
+  // and the place, replacing the one it has.
+  std::optional<Edit_error> move_in_alter(size_t i, const Table &table, const Column &column, size_t k,
+                                          const Schema_edit &e, const std::string &def, const edit_text::Style &st,
+                                          Changes &changes) {
+    auto fail = [&] { return error(i, "self-check", "the column `" + column.name + "` cannot be moved"); };
+    const auto range = searched_range(column.origin.source, column.origin.statement);
+    const auto p = parse(k);
+    if (!range || !p || p->tree.node(p->verb).symbol != gram().alter) return fail();
+    const Syntax_tree &t = p->tree;
+    uint32_t item = k_npos;
+    for (const uint32_t x : find_all_in(t, child_of(t, p->verb, gram().alter_commands), gram().alter_list_item)) {
+      if (t.begin(x) <= range->begin && range->end <= t.end(x)) item = x;
+    }
+    if (item == k_npos) return fail();
+    // ADD COLUMN (a INT, b INT) has no place.
+    const auto ch = t.children(item);
+    const int verb = ch.empty() ? 0 : t.node(ch[0]).symbol;
+    if (!((verb == gram().add_column && t.child(item, gram().column_def) != k_npos) || verb == gram().CHANGE ||
+          verb == gram().MODIFY_SYM)) {
+      return error(i, "unsupported", "the column `" + table.name + "`.`" + column.name +
+                                         "` is added by a list of columns: its place cannot be changed there");
+    }
+    std::string place;
+    if (e.first) {
+      place = st.kw("FIRST");
+    } else {
+      const Column *a = table.column(e.after);
+      if (a == nullptr) return error(i, "unknown-object", "table `" + table.name + "` has no column `" + e.after + "`");
+      place = st.kw("AFTER") + " " + st.id(a->name);
+    }
+    const uint32_t op = t.child(item, gram().opt_place);
+    if (op != k_npos && t.begin(op) < t.end(op)) {
+      if (!change(changes, range->begin, range->end, def) || !change(changes, t.begin(op), t.end(op), place)) {
+        return fail();
+      }
+    } else if (t.end(item) <= range->end) {
+      if (!change(changes, range->begin, range->end, def + " " + place)) return fail();
+    } else if (!change(changes, range->begin, range->end, def) ||
+               !change(changes, t.end(item), t.end(item), " " + place)) {
+      return fail();
     }
     return std::nullopt;
   }
