@@ -1653,11 +1653,13 @@ bool Catalog_fold::alter(uint32_t n) {
       column_check(spec, c.name, *tb);
       rename_column_refs(*tb, old, c.name);
       auto it = find_named(tb->columns, old);
-      const auto at = place(child(item, s_.opt_place));
       if (it != tb->columns.end()) {
-        if (at) {
+        if (const uint32_t op = child(item, s_.opt_place); non_empty(op)) {
+          // AFTER names a column of the table without this one.
+          const auto was = static_cast<size_t>(it - tb->columns.begin());
           tb->columns.erase(it);
-          tb->columns.insert(tb->columns.begin() + static_cast<ptrdiff_t>(std::min(*at, tb->columns.size())), std::move(c));
+          const size_t at = place(op).value_or(was);
+          tb->columns.insert(tb->columns.begin() + static_cast<ptrdiff_t>(at), std::move(c));
         } else {
           *it = std::move(c);
         }

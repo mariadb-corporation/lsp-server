@@ -113,6 +113,20 @@ TEST(Catalog, alter_table) {
   EXPECT_TRUE(engine);
 }
 
+// MODIFY and CHANGE with AFTER or FIRST move the column as the server
+// does: AFTER names a column of the table without the one that moves.
+TEST(Catalog, alter_moves_columns) {
+  const auto o = outline_of(
+      "CREATE TABLE t (a INT, b INT, c INT, d INT);\n"
+      "ALTER TABLE t MODIFY a INT AFTER c;\n"
+      "ALTER TABLE t CHANGE d e INT FIRST;\n"
+      "ALTER TABLE t MODIFY c BIGINT AFTER e, MODIFY b INT AFTER a;\n");
+  const Table *t = table(o, "", "t");
+  ASSERT_NE(nullptr, t);
+  EXPECT_EQ((std::vector<std::string>{"e", "c", "a", "b"}), column_names(*t));
+  EXPECT_EQ("BIGINT", t->columns[1].type);
+}
+
 TEST(Catalog, drop_rename_like_and_if_not_exists) {
   const auto o = outline_of(
       "CREATE TABLE a (x INT);\n"

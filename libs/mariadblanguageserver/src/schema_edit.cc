@@ -452,6 +452,9 @@ std::string edit_ops_json() {
   // The request's referenced_schemas are understood.
   w.Key("referenced_schemas");
   w.Bool(true);
+  // modify_column takes `after` and `first`.
+  w.Key("column_moves");
+  w.Bool(true);
   w.EndObject();
   return buf.GetString();
 }
@@ -1225,6 +1228,12 @@ std::variant<Edit_request, Edit_error> parse_edit_request(std::string_view json)
       if (r.ok() && Json_reader::given(e, "form") && se.form.empty()) r.fail("\"form\" of " + what + " is empty");
       if (Json_reader::given(e, "at")) se.at = read_at(r, e["at"], what);
     };
+    // A column's `after` or `first` (add_column, modify_column).
+    auto column_place = [&] {
+      name("after", &se.after, false);
+      r.boolean(e, "first", &se.first, what);
+      if (r.ok() && se.first && !se.after.empty()) r.fail(what + " has both \"after\" and \"first\"");
+    };
     switch (*op) {
       case Edit_op::rename_table:
         name("table", &se.table);
@@ -1260,16 +1269,19 @@ std::variant<Edit_request, Edit_error> parse_edit_request(std::string_view json)
         members({"op", "table", "column", "after", "first"});
         name("table", &se.table);
         if (const Json *c = object("column")) se.new_column = read_column(r, *c, "\"column\"");
-        name("after", &se.after, false);
-        r.boolean(e, "first", &se.first, what);
-        if (r.ok() && se.first && !se.after.empty()) r.fail(what + " has both \"after\" and \"first\"");
+        column_place();
         if (se.new_column) names_to_check.push_back(se.new_column->name);
         break;
       case Edit_op::modify_column:
-        members({"op", "table", "column", "new_column"});
+        members({"op", "table", "column", "new_column", "after", "first"});
         name("table", &se.table);
         name("column", &se.column);
         if (const Json *c = object("new_column")) se.new_column = read_column(r, *c, "\"new_column\"");
+        column_place();
+        if (r.ok() && !se.after.empty() &&
+            (iequals(se.after, se.column) || (se.new_column && iequals(se.after, se.new_column->name)))) {
+          r.fail(what + " moves the column `" + se.column + "` after itself");
+        }
         if (se.new_column) names_to_check.push_back(se.new_column->name);
         break;
       case Edit_op::drop_column:
@@ -1967,14 +1979,24 @@ std::vector<std::string> check_expressions(const Table &t, const std::string &c,
   return out;
 }
 
+// Whether columns `a` and `b` have one type: the server's when both are
+// known (INT and int(11) are one type), else as written.
+bool same_type(const Column &a, const Column &b) {
+  return a.column_type && b.column_type ? iequals(*a.column_type, *b.column_type) : same_sql(a.type, b.type);
+}
+
+// A column's place in a column definition: FIRST, AFTER `after`, or ""
+// when it has none.
+std::string place_sql(bool first, const std::string &after, const edit_text::Style &st) {
+  if (first) return st.kw("FIRST");
+  return after.empty() ? "" : st.kw("AFTER") + " " + st.id(after);
+}
+
 // The first member in which column `a` of `ta` (with its CHECKs) differs
 // from `b` of `tb`, "" when none does.  `name`: the names too.
 std::string column_difference(const Table &ta, const Column &a, const Table &tb, const Column &b, bool name = true) {
   if (name && a.name != b.name) return "name";
-  // The server's type when both are known: INT and int(11) are one type.
-  if (a.column_type && b.column_type ? !iequals(*a.column_type, *b.column_type) : !same_sql(a.type, b.type)) {
-    return "type";
-  }
+  if (!same_type(a, b)) return "type";
   if (a.nullable != b.nullable) return "nullable";
   if (!same_sql_opt(a.default_value, b.default_value)) return "default";
   if (a.auto_increment != b.auto_increment) return "auto_increment";
@@ -2971,6 +2993,34 @@ class Editor {
     return std::nullopt;
   }
 
+  // Whether `rest`, the text after an item on its line, is blank or a
+  // line comment.
+  static bool blank_or_line_comment(std::string_view rest) {
+    rest = trim(rest);
+    return rest.empty() || rest.substr(0, 2) == "--" || rest.substr(0, 1) == "#";
+  }
+
+  // The lines of item `k` of a list laid out an item a line: from its
+  // line's start past the line break of its last line, which holds after
+  // it only its comma and a line comment; and that comma's offset.
+  struct Item_lines {
+    uint32_t begin = 0;
+    uint32_t end = 0;
+    std::optional<uint32_t> comma;
+  };
+  std::optional<Item_lines> item_lines(const std::vector<Range> &items, size_t k) const {
+    const std::string_view t = text();
+    if (!own_line(t, items[k])) return std::nullopt;
+    Item_lines out{line_begin(t, items[k].begin), 0, std::nullopt};
+    uint32_t p = items[k].end;
+    while (p < t.size() && (t[p] == ' ' || t[p] == '\t')) ++p;
+    if (p < t.size() && t[p] == ',') out.comma = p++;
+    const uint32_t le = line_end(t, p);
+    if (!blank_or_line_comment(t.substr(p, le - p))) return std::nullopt;
+    out.end = past_line_break(t, le);
+    return out;
+  }
+
   // Inserts `item` into a comma-separated list after item `after` (none:
   // first), laid out as the list is: on a line of its own when its
   // neighbour is.
@@ -2991,9 +3041,7 @@ class Editor {
     if (!own_line(t, p)) return change(changes, p.end, p.end, ", " + item);
     const std::string indent(indentation(t, p.begin));
     const uint32_t le = line_end(t, p.end);
-    const std::string_view rest = trim(t.substr(p.end, le - p.end));
-    if (rest.empty()) return change(changes, p.end, p.end, "," + eol + indent + item);
-    if (rest.substr(0, 2) == "--" || rest.substr(0, 1) == "#") {
+    if (const std::string_view rest = trim(t.substr(p.end, le - p.end)); !rest.empty() && blank_or_line_comment(rest)) {
       return change(changes, p.end, p.end, ",") && change(changes, le, le, eol + indent + item);
     }
     return change(changes, p.end, p.end, "," + eol + indent + item);
@@ -3001,21 +3049,30 @@ class Editor {
 
   // Moves item `at` of a comma-separated list after item `after` (none:
   // first), written `item` now.  An item on lines of its own takes them
-  // along, with the comments on them.
+  // along, with the comments on them, to the front or the end too.
   bool move_item(Changes &changes, const std::vector<Range> &items, size_t at, std::optional<size_t> after,
                  const std::string &item, const std::string &eol) {
     const size_t next = after ? *after + 1 : 0;
     if (next == at) return change(changes, items[at].begin, items[at].end, item);  // where it is already
     const std::string_view t = text();
-    if (at + 1 < items.size() && next < items.size() && own_line(t, items[at]) && own_line(t, items[at + 1]) &&
-        own_line(t, items[next])) {
-      // Its lines, from its own to the next item's.
-      const uint32_t b = line_begin(t, items[at].begin);
-      const uint32_t e = line_begin(t, items[at + 1].begin);
-      std::string block(t.substr(b, e - b));
-      block.replace(items[at].begin - b, items[at].end - items[at].begin, item);
-      const uint32_t to = line_begin(t, items[next].begin);
-      return change(changes, b, e, "") && change(changes, to, to, block);
+    const size_t last = items.size() - 1;
+    const auto from = item_lines(items, at);
+    const auto before = at == last ? item_lines(items, at - 1) : std::nullopt;  // loses its comma
+    const auto to = next > last ? item_lines(items, last) : std::nullopt;       // gets one
+    if (from && (at != last ? from->comma.has_value() : before && before->comma) && (next <= last ? own_line(t, items[next]) : to.has_value())) {
+      // Its lines, to the next item's when there is one; with a comma
+      // unless it goes to the end.
+      const uint32_t e = at < last ? line_begin(t, items[at + 1].begin) : from->end;
+      const uint32_t rest = from->comma ? *from->comma + 1 : items[at].end;
+      const std::string block = std::string(t.substr(from->begin, items[at].begin - from->begin)) + item +
+                                (next <= last ? "," : "") + std::string(t.substr(rest, e - rest));
+      if (!change(changes, from->begin, e, "")) return false;
+      if (at == last && !change(changes, *before->comma, *before->comma + 1, "")) return false;
+      if (next <= last) {
+        const uint32_t lb = line_begin(t, items[next].begin);
+        return change(changes, lb, lb, block);
+      }
+      return change(changes, items[last].end, items[last].end, ",") && change(changes, to->end, to->end, block);
     }
     std::vector<Range> removed;
     return remove_items(changes, items, {at}, &removed) && insert_item(changes, items, after, item, eol);
@@ -3026,6 +3083,10 @@ class Editor {
   bool remove_items(Changes &changes, const std::vector<Range> &items, const std::set<size_t> &gone,
                     std::vector<Range> *removed) {
     const std::string_view t = text();
+    auto cut = [&](uint32_t b, uint32_t e) {
+      removed->push_back({b, e});
+      return change(changes, b, e, "");
+    };
     for (size_t i = 0; i < items.size();) {
       if (gone.count(i) == 0) {
         ++i;
@@ -3033,21 +3094,24 @@ class Editor {
       }
       size_t j = i;
       while (j + 1 < items.size() && gone.count(j + 1) != 0) ++j;
-      uint32_t b, e;
       if (j + 1 < items.size()) {
-        b = items[i].begin;
-        e = items[j + 1].begin;
+        uint32_t b = items[i].begin;
+        uint32_t e = items[j + 1].begin;
         if (own_line(t, items[i]) && own_line(t, items[j + 1])) {
           b = line_begin(t, b);
           e = line_begin(t, e);
         }
-      } else {
-        if (i == 0) return false;
-        b = items[i - 1].end;
-        e = items[j].end;
+        if (!cut(b, e)) return false;
+      } else if (i == 0) {
+        return false;
+      } else if (const auto prev = item_lines(items, i - 1), first = item_lines(items, i), lastl = item_lines(items, j);
+                 prev && prev->comma && first && lastl) {
+        // On lines of their own: the comma before them and their lines, so
+        // a comment after that comma stays with its item.
+        if (!cut(*prev->comma, *prev->comma + 1) || !cut(first->begin, lastl->end)) return false;
+      } else if (!cut(items[i - 1].end, items[j].end)) {
+        return false;
       }
-      if (!change(changes, b, e, "")) return false;
-      removed->push_back({b, e});
       i = j + 1;
     }
     return true;
@@ -4146,6 +4210,54 @@ class Editor {
     return c;
   }
 
+  // The last searched statement creating or altering `table` (at least
+  // `k`): a statement placing a column goes after it, so that no later
+  // statement of the table moves the columns again.
+  std::optional<size_t> last_statement_of(const Table &table, std::optional<size_t> k) {
+    const auto [schema, t] = lookup().table(table.name);
+    if (schema != nullptr && t != nullptr) {
+      for (const size_t x : statements_about("TABLE", t->name, schema->name)) {
+        if (!k || x > *k) k = x;
+      }
+    }
+    return k;
+  }
+
+  // Whether an ALTER TABLE of `table` after searched statement `k` places
+  // a column (FIRST, AFTER) so that `column` would no longer follow
+  // `after` (be first when ""): it moves either of them, or puts another
+  // column at the same place.  True when such a statement cannot be read.
+  bool placed_again(const Table &table, size_t k, const std::string &column, const std::string &after) {
+    const auto [schema, t] = lookup().table(table.name);
+    if (schema == nullptr || t == nullptr) return true;
+    for (const size_t x : statements_about("TABLE", t->name, schema->name)) {
+      if (x <= k) continue;
+      const auto p = parse(x);
+      if (!p) return true;
+      const Syntax_tree &tr = p->tree;
+      if (tr.node(p->verb).symbol != gram().alter) continue;
+      for (const uint32_t item : find_all_in(tr, child_of(tr, p->verb, gram().alter_commands), gram().alter_list_item)) {
+        const uint32_t op = tr.child(item, gram().opt_place);
+        if (op == k_npos || tr.begin(op) == tr.end(op)) continue;
+        // The column it places, by its name there and, for CHANGE, its old one.
+        std::vector<std::string> moved{name_of(tr, child_of(tr, find_in(tr, item, gram().field_spec), gram().field_ident))};
+        if (const uint32_t old = child_of(tr, item, gram().field_ident); old != k_npos) moved.push_back(name_of(tr, old));
+        for (const auto &x_name : moved) {
+          if (iequals(x_name, column) || (!after.empty() && iequals(x_name, after))) return true;
+        }
+        // Or puts a column where `after` puts it, or after the column itself:
+        // it would follow the column to its new place.
+        if (tr.child(op, gram().FIRST_SYM) != k_npos) {
+          if (after.empty()) return true;
+          continue;
+        }
+        const std::string anchor = name_of(tr, find_in(tr, op, gram().ident));
+        if (iequals(anchor, column) || (!after.empty() && iequals(anchor, after))) return true;
+      }
+    }
+    return false;
+  }
+
   std::optional<Edit_error> add_column(size_t i, const Schema_edit &e, Changes &changes) {
     const Table *table = lookup().table(e.table).second;
     if (table == nullptr) return error(i, "unknown-object", "there is no table `" + e.table + "`");
@@ -4171,7 +4283,7 @@ class Editor {
     if (auto err = check_column(i, c, def)) return err;
     const auto ct = create_table_of(*table);
     bool done = false;
-    if (ct && !ct->items.ranges.empty()) {
+    if (ct && !ct->items.ranges.empty() && !placed_again(*table, ct->k, c.name, e.first ? "" : after)) {
       if (e.first) {
         done = insert_item(changes, ct->items.ranges, std::nullopt, def, st.eol);
       } else {
@@ -4184,16 +4296,17 @@ class Editor {
       // `after` is added by an ALTER TABLE: one more after that one.
       changes.clear();
       const Column *a = after.empty() ? nullptr : table->column(after);
-      const auto k = a != nullptr ? statement_of(a->origin) : statement_of(table->origin);
-      std::string sql = st.kw("ALTER TABLE") + " " + st.id(table->name) + " " + st.kw("ADD COLUMN") + " " + def;
-      sql += e.first ? " " + st.kw("FIRST") : " " + st.kw("AFTER") + " " + st.id(after);
+      const auto k = last_statement_of(*table, a != nullptr ? statement_of(a->origin) : statement_of(table->origin));
+      const std::string sql = st.kw("ALTER TABLE") + " " + st.id(table->name) + " " + st.kw("ADD COLUMN") + " " +
+                              def + " " + place_sql(e.first, after, st);
       if (!k || !insert_statement(changes, k, laid_out(sql, st, false), st, false)) {
         return error(i, "self-check", "no place for column `" + c.name + "` was found");
       }
     }
     std::string clause = "ADD COLUMN " + edit_text::column_sql(c, checks, {});
-    if (e.first) clause += " FIRST";
-    else if (!e.after.empty()) clause += " AFTER " + backtick_quote(after);
+    if (const std::string place = place_sql(e.first, e.after.empty() ? "" : after, {}); !place.empty()) {
+      clause += " " + place;
+    }
     Alter_names n = column_names(c, !checks.empty());
     n.defines = {c.name};
     if (!e.first && !e.after.empty()) n.refers = {after};
@@ -4208,6 +4321,9 @@ class Editor {
     if (column == nullptr) {
       return error(i, "unknown-object", "table `" + table->name + "` has no column `" + e.column + "`");
     }
+    if (!e.after.empty() && table->column(e.after) == nullptr) {
+      return error(i, "unknown-object", "table `" + table->name + "` has no column `" + e.after + "`");
+    }
     Column nc = *e.new_column;
     const std::string table_name = table->name;
     const std::string old_name = column->name;
@@ -4216,9 +4332,19 @@ class Editor {
       return error(i, "name-taken", "table `" + table_name + "` has a column `" + nc.name + "`");
     }
     // The foreign keys using the column go before the change and come back
-    // after it (MariaDB refuses to change such a column: 1833).
+    // after it: MariaDB refuses to change the type of such a column (1833).
+    // It keeps them through a change of anything else (place, comment,
+    // nullability; MariaDB 12.3, 13.2), where dropping them would only force a
+    // copy of the table to add them back.  The type as written must match
+    // too: a request's column_type may be the outline's, left as it was
+    // when the type changed.
+    const bool keeps_keys = !renamed && same_type(*column, nc) && same_sql(column->type, nc.type) &&
+                            same_word(column->charset, nc.charset) &&
+                            same_word(column->collation, nc.collation);
     std::vector<std::pair<std::string, Foreign_key>> fks;  // (table, key), copied: the rename rebuilds
-    for (const auto &[x, fk] : foreign_keys_using(*table, old_name)) fks.push_back({x->name, *fk});
+    if (!keeps_keys) {
+      for (const auto &[x, fk] : foreign_keys_using(*table, old_name)) fks.push_back({x->name, *fk});
+    }
     m_old_name = old_name;
     if (renamed) {
       const auto id = resolve(column->origin, Target_kind::column);
@@ -4252,11 +4378,14 @@ class Editor {
     const std::string token(text().substr(name_range->begin, name_range->end - name_range->begin));
     std::string def = edit_text::column_sql(nc, checks, st);
     def = spell_like(token, nc.name) + def.substr(st.id(nc.name).size());
+    const std::string def_alone = def;  // without the column's key: for a MODIFY of its own
     if (!key.empty()) def += " " + st.kw(key);
     if (auto err = check_column(i, nc, def)) return err;
-    const bool moved = e.first || !e.after.empty();
-    if (moved) {
-      if (auto err = move_column(i, *table, *column, e, def, st, changes)) return err;
+    // The column it goes after: checked above, and not this one.
+    const Column *after = e.after.empty() ? nullptr : table->column(e.after);
+    if (e.first || after != nullptr) {
+      const Move m{*table, *column, k, *range, after, def, def_alone, st};
+      if (auto err = move_column(i, m, changes)) return err;
     } else if (!change(changes, range->begin, range->end, def)) {
       return error(i, "self-check", "the definition of column `" + nc.name + "` cannot be changed");
     }
@@ -4277,14 +4406,9 @@ class Editor {
     } else {
       n.modifies = {old_name};
     }
-    std::string place;
-    if (e.first) {
-      place = " FIRST";
-    } else if (!e.after.empty()) {
-      const Column *a = table->column(e.after);
-      place = " AFTER " + backtick_quote(a != nullptr ? a->name : e.after);
-      n.refers = {a != nullptr ? a->name : e.after};
-    }
+    std::string place = place_sql(e.first, after != nullptr ? after->name : "", {});
+    if (after != nullptr) n.refers = {after->name};
+    if (!place.empty()) place.insert(0, " ");
     migrate_member(i, table_name,
                    (renamed ? "CHANGE COLUMN " + backtick_quote(old_name) + " " : "MODIFY COLUMN ") + body + place,
                    Act::alter, Obj::column, old_name, std::move(n), renamed ? nc.name : std::string());
@@ -4301,36 +4425,166 @@ class Editor {
     return std::nullopt;
   }
 
-  // Moves `column` of `table`, written `def` now, after `e.after` or first:
-  // its item of the CREATE TABLE goes elsewhere in the list, with the
-  // comments on its lines.  Both columns must be defined by the CREATE TABLE.
-  std::optional<Edit_error> move_column(size_t i, const Table &table, const Column &column, const Schema_edit &e,
-                                        const std::string &def, const edit_text::Style &st, Changes &changes) {
-    auto unsupported = [&](const std::string &name) {
-      return error(i, "unsupported", "the column `" + table.name + "`.`" + name +
-                                         "` is defined by an ALTER TABLE: the column order cannot be changed there");
-    };
-    const auto ct = create_table_of(table);
-    const auto in_create = [&](const Column &c) -> std::optional<size_t> {
-      if (!ct || statement_of(c.origin) != ct->k) return std::nullopt;
-      for (size_t k = 0; k < ct->items.columns.size(); ++k) {
-        if (iequals(ct->items.columns[k], c.name)) return k;
+  // A column to move: `column` of `table`, defined in searched statement
+  // `k` at `range`, to go after `after` (first when null), written `def`
+  // (`def_alone` without its column-level key).
+  struct Move {
+    const Table &table;
+    const Column &column;
+    size_t k;
+    Range range;
+    const Column *after;
+    const std::string &def;
+    const std::string &def_alone;
+    const edit_text::Style &st;
+  };
+
+  // Moves a column where it is defined when `after` is defined before it
+  // there (or it goes first): its item of the CREATE TABLE moves, with the
+  // comments on its lines, or its ALTER TABLE clause gets the place.  Else,
+  // as add_column does, a new ALTER TABLE t MODIFY COLUMN ... AFTER x goes
+  // after the statement that defines `after`.
+  std::optional<Edit_error> move_column(size_t i, const Move &m, Changes &changes) {
+    auto fail = [&] { return error(i, "self-check", "the column `" + m.column.name + "` cannot be moved"); };
+    const auto after_k = m.after != nullptr ? statement_of(m.after->origin) : std::optional<size_t>(m.k);
+    if (!after_k) return fail();
+    const std::string place = place_sql(m.after == nullptr, m.after != nullptr ? m.after->name : "", m.st);
+    if (*after_k <= m.k && !placed_again(m.table, m.k, m.column.name, m.after != nullptr ? m.after->name : "")) {
+      Changes here;
+      if (move_where_defined(m, place, here)) {
+        for (auto &[f, edits] : here) std::move(edits.begin(), edits.end(), std::back_inserter(changes[f]));
+        return std::nullopt;
+      }
+    }
+    // The definition changes where it is too, so the MODIFY changes only
+    // the place: MariaDB refuses a MODIFY of the type of a column a foreign
+    // key of the script uses (1833).
+    if (!change(changes, m.range.begin, m.range.end, m.def)) return fail();
+    const std::string sql = m.st.kw("ALTER TABLE") + " " + m.st.id(m.table.name) + " " + m.st.kw("MODIFY COLUMN") +
+                            " " + m.def_alone + " " + place;
+    if (!insert_statement(changes, last_statement_of(m.table, std::max(*after_k, m.k)), laid_out(sql, m.st, false), m.st,
+                          false)) {
+      return fail();
+    }
+    return std::nullopt;
+  }
+
+  // The move of move_column() in the column's own definition; false when
+  // the place cannot be written there.
+  bool move_where_defined(const Move &m, const std::string &place, Changes &changes) {
+    if (statement_of(m.table.origin) == m.k) {
+      const auto ct = create_table_of(m.table);
+      if (!ct) return false;
+      const auto item = [&](const std::string &name) -> std::optional<size_t> {
+        for (size_t j = 0; j < ct->items.columns.size(); ++j) {
+          if (iequals(ct->items.columns[j], name)) return j;
+        }
+        return std::nullopt;
+      };
+      const auto at = item(m.column.name);
+      std::optional<size_t> after;
+      if (m.after != nullptr) {
+        if (statement_of(m.after->origin) != ct->k) return false;
+        after = item(m.after->name);
+        if (!after) return false;
+      }
+      return at && move_item(changes, ct->items.ranges, *at, after, m.def, m.st.eol);
+    }
+    // An ALTER TABLE clause: ADD COLUMN, MODIFY or CHANGE of one column,
+    // after the clause that defines `after` when the statement has both.
+    if (m.after != nullptr && statement_of(m.after->origin) == m.k &&
+        m.after->origin.statement.begin >= m.column.origin.statement.begin) {
+      return false;
+    }
+    const Range r = m.range;
+    auto found = node_at(r, gram().alter_list_item, [&](uint32_t b, uint32_t e) { return b <= r.begin && r.end <= e; });
+    if (!found) return false;
+    const Syntax_tree &t = found->first.tree;
+    const uint32_t item = found->second;
+    const auto ch = t.children(item);
+    const int verb = ch.empty() ? 0 : t.node(ch[0]).symbol;
+    if (!((verb == gram().add_column && t.child(item, gram().column_def) != k_npos) || verb == gram().CHANGE ||
+          verb == gram().MODIFY_SYM)) {
+      return false;
+    }
+    // The place replaces the clause's own, else follows the clause.
+    const uint32_t op = t.child(item, gram().opt_place);
+    const bool has = op != k_npos && t.begin(op) < t.end(op);
+    const uint32_t pb = has ? t.begin(op) : t.end(item);
+    const uint32_t pe = has ? t.end(op) : pb;
+    if (pb <= r.end) return change(changes, r.begin, r.end, m.def + " " + place);
+    return change(changes, r.begin, r.end, m.def) && change(changes, pb, pe, has ? place : " " + place);
+  }
+
+  // The column order of `table` right before item `j` of `items`, the
+  // clauses of searched statement `k` (an ALTER TABLE of it, parsed `p`):
+  // the outline of the text before the statement, then its clauses before
+  // `j` as the server applies them (each AFTER reads the table as the
+  // clauses before it left it).
+  std::optional<std::vector<std::string>> order_before(size_t k, const Parsed &p, const std::vector<uint32_t> &items,
+                                                       size_t j, const std::string &table) {
+    const std::string_view before = text().substr(0, statement(k).begin);
+    const Statement_index idx = Statement_index::build(before, m_s.options().index);
+    Outline_options oo;
+    oo.version_id = m_s.options().index.version_id;
+    oo.schema = m_s.options().schema;
+    const Outline o = build_outline(before, idx, m_s.pool(), oo);
+    const Table *t = Lookup(o, m_schema).table(table).second;
+    if (t == nullptr) return std::nullopt;
+    std::vector<std::string> cols;
+    for (const auto &c : t->columns) cols.push_back(c.name);
+    const Syntax_tree &tr = p.tree;
+    auto at = [&](const std::string &n) -> std::optional<size_t> {
+      for (size_t x = 0; x < cols.size(); ++x) {
+        if (iequals(cols[x], n)) return x;
       }
       return std::nullopt;
     };
-    const auto at = in_create(column);
-    if (!at) return unsupported(column.name);
-    std::optional<size_t> after;
-    if (!e.first) {
-      const Column *a = table.column(e.after);
-      if (a == nullptr) return error(i, "unknown-object", "table `" + table.name + "` has no column `" + e.after + "`");
-      after = in_create(*a);
-      if (!after) return unsupported(a->name);
+    // Where an item's place puts its column, `otherwise` without one.
+    auto place = [&](uint32_t item, size_t otherwise) {
+      const uint32_t op = tr.child(item, gram().opt_place);
+      if (op == k_npos || tr.begin(op) == tr.end(op)) return otherwise;
+      if (tr.child(op, gram().FIRST_SYM) != k_npos) return size_t{0};
+      const auto a = at(name_of(tr, find_in(tr, op, gram().ident)));
+      return a ? *a + 1 : otherwise;
+    };
+    for (size_t q = 0; q < j; ++q) {
+      const uint32_t item = items[q];
+      const auto ch = tr.children(item);
+      if (ch.empty()) continue;
+      const int first = tr.node(ch[0]).symbol;
+      const uint32_t spec = find_in(tr, item, gram().field_spec);
+      const std::string spec_name = spec == k_npos ? "" : name_of(tr, child_of(tr, spec, gram().field_ident));
+      if (first == gram().add_column) {
+        if (const uint32_t list = child_of(tr, item, gram().create_field_list); list != k_npos) {
+          for (const auto &c : field_items(p, list).columns) cols.push_back(c);
+        } else if (!spec_name.empty()) {
+          cols.insert(cols.begin() + static_cast<ptrdiff_t>(std::min(place(item, cols.size()), cols.size())), spec_name);
+        }
+      } else if ((first == gram().CHANGE || first == gram().MODIFY_SYM) && !spec_name.empty()) {
+        const std::string old =
+            first == gram().CHANGE ? name_of(tr, child_of(tr, item, gram().field_ident)) : spec_name;
+        const auto x = at(old);
+        if (!x) continue;
+        cols.erase(cols.begin() + static_cast<ptrdiff_t>(*x));
+        cols.insert(cols.begin() + static_cast<ptrdiff_t>(std::min(place(item, *x), cols.size())), spec_name);
+      } else if (first == gram().DROP && tr.child(item, gram().FOREIGN) == k_npos &&
+                 tr.child(item, gram().PRIMARY_SYM) == k_npos && tr.child(item, gram().key_or_index) == k_npos &&
+                 tr.child(item, gram().CONSTRAINT) == k_npos && child_of(tr, item, gram().field_ident) != k_npos) {
+        if (const auto x = at(name_of(tr, child_of(tr, item, gram().field_ident)))) {
+          cols.erase(cols.begin() + static_cast<ptrdiff_t>(*x));
+        }
+      } else if (first == gram().RENAME && tr.child(item, gram().COLUMN_SYM) != k_npos) {
+        std::vector<uint32_t> ids;
+        for (const uint32_t c : ch) {
+          if (tr.node(c).symbol == gram().ident || tr.node(c).symbol == gram().field_ident) ids.push_back(c);
+        }
+        if (ids.size() == 2) {
+          if (const auto x = at(name_of(tr, ids[0]))) cols[*x] = name_of(tr, ids[1]);
+        }
+      }
     }
-    if (!move_item(changes, ct->items.ranges, *at, after, def, st.eol)) {
-      return error(i, "self-check", "the column `" + column.name + "` cannot be moved");
-    }
-    return std::nullopt;
+    return cols;
   }
 
   std::optional<Edit_error> drop_column(size_t i, const Schema_edit &e, Changes &changes) {
@@ -4404,8 +4658,18 @@ class Editor {
           if (ch.empty()) continue;
           const int first = t.node(ch[0]).symbol;
           const uint32_t spec = find_in(t, item, gram().field_spec);
-          if ((first == gram().add_column || first == gram().CHANGE || first == gram().MODIFY_SYM) && spec != k_npos &&
-              iequals(name_of(t, child_of(t, spec, gram().field_ident)), name)) {
+          if (const uint32_t cols = child_of(t, item, gram().create_field_list);
+              first == gram().add_column && cols != k_npos) {
+            // ADD COLUMN (a INT, b INT): the column's item of the list, or
+            // the clause when it is the only one.
+            const auto fi = field_items(*p, cols);
+            for (size_t c = 0; c < fi.columns.size(); ++c) {
+              if (!iequals(fi.columns[c], name)) continue;
+              if (fi.ranges.size() == 1) gone.insert(j);
+              else if (!remove_items(changes, fi.ranges, {c}, &removed)) return fail();
+            }
+          } else if ((first == gram().add_column || first == gram().CHANGE || first == gram().MODIFY_SYM) &&
+                     spec != k_npos && iequals(name_of(t, child_of(t, spec, gram().field_ident)), name)) {
             gone.insert(j);
           } else if (first == gram().ALTER && child_of(t, item, gram().field_ident) != k_npos &&
                      iequals(name_of(t, child_of(t, item, gram().field_ident)), name)) {
@@ -4417,6 +4681,33 @@ class Editor {
             if (!drop_key_part(changes, *p, kd, name, &removed, &whole)) return fail();
             if (whole) gone.insert(j);
           }
+        }
+        // A clause placing a column AFTER the column goes where the column
+        // was then: after the one before it, or first.
+        for (size_t j = 0; j < items.size(); ++j) {
+          const uint32_t op = t.child(items[j], gram().opt_place);
+          if (gone.count(j) != 0 || op == k_npos || t.child(op, gram().FIRST_SYM) != k_npos ||
+              !iequals(name_of(t, find_in(t, op, gram().ident)), name)) {
+            continue;
+          }
+          auto cols = order_before(k, *p, items, j, table->name);
+          // CHANGE and MODIFY take their column out before placing it.
+          const uint32_t spec = find_in(t, items[j], gram().field_spec);
+          const uint32_t old_name = child_of(t, items[j], gram().field_ident);
+          const std::string placed =
+              old_name != k_npos ? name_of(t, old_name)
+              : spec != k_npos   ? name_of(t, child_of(t, spec, gram().field_ident))
+                                 : "";
+          if (cols) {
+            std::erase_if(*cols, [&](const std::string &c) { return iequals(c, placed); });
+          }
+          std::optional<size_t> x;
+          for (size_t c = 0; cols && c < cols->size(); ++c) {
+            if (iequals((*cols)[c], name)) x = c;
+          }
+          if (!x) return fail();
+          const std::string place = place_sql(*x == 0, *x == 0 ? "" : (*cols)[*x - 1], style_of(table->origin));
+          if (!change(changes, t.begin(op), t.end(op), place)) return fail();
         }
         if (gone.empty()) continue;
         if (gone.size() == items.size()) {
