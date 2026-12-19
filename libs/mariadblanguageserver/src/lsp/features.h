@@ -55,7 +55,7 @@ void selection_ranges(Json_writer &w, const Snapshot &s, std::span<const Positio
 // The statements are lexed in parallel on `pool` at `priority`; the call
 // waits for them, so it must not run on `pool` itself.
 std::vector<uint32_t> semantic_tokens(const Snapshot &s, uint32_t begin, uint32_t end,
-                                      Parser_pool &pool, int priority);
+                                      Parser_pool &pool, int priority, bool names = false);
 
 }  // namespace mdbls::lsp
 

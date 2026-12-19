@@ -657,6 +657,7 @@ struct Server::Impl {
         return;
       }
       if (!request) return;  // other notifications are ignored
+      if (*method == "mariadb/highlight") return on_highlight_text(id, params);
 
       Open_document *d = document(params);
       if (*method == "textDocument/documentSymbol") return on_document_symbol(id, d);
@@ -1085,17 +1086,30 @@ struct Server::Impl {
   void apply_server_options(const Open_document &d, Index_options &o) {
     const auto snap = d.live ? d.live->snapshot() : nullptr;
     const auto &ctx = d.includer_context;
-    if (!d.explicit_mode) {
-      o.sql_mode = ctx                  ? ctx->sql_mode
-                   : snap ? normalize_sql_mode(snap->server.sql_mode)
-                          : options.defaults.sql_mode;
-    }
+    apply_live_server(snap.get(), o, !d.explicit_mode && !ctx, !d.explicit_version);
+    if (!d.explicit_mode && ctx) o.sql_mode = ctx->sql_mode;
     if (!d.explicit_delimiter) o.delimiter = ctx ? ctx->delimiter : options.defaults.delimiter;
-    if (!d.explicit_version) {
+  }
+
+  // The sql_mode (when `mode`) and version (when `version`) of a
+  // connection's server: those of `snap`, the defaults without it.
+  void apply_live_server(const Live_snapshot *snap, Index_options &o, bool mode, bool version) {
+    if (mode) {
+      o.sql_mode = snap ? normalize_sql_mode(snap->server.sql_mode) : options.defaults.sql_mode;
+    }
+    if (version) {
       const bool known = snap && snap->server.version_id != 0 &&
                          version_id_supported(snap->server.version_id);
       o.version_id = known ? snap->server.version_id : options.defaults.version_id;
     }
+  }
+
+  // What has been read of the catalog of connection `uri`; null when it is
+  // not a connection of ours (none is created, nothing is read).
+  std::shared_ptr<const Live_snapshot> live_snapshot(const std::string &uri) {
+    const auto key = normalize_connection_uri(uri);
+    const auto it = key ? live.find(*key) : live.end();
+    return it != live.end() ? it->second->snapshot() : nullptr;
   }
 
   // ---- catalogs
@@ -2193,19 +2207,53 @@ struct Server::Impl {
     });
   }
 
+  // mariadb/highlight: the semantic tokens of a text that is no document
+  // (SQL a client shows read only).  Nothing is kept and nothing is
+  // published.  Its sql_mode and version: the request's sqlMode, else those
+  // of `connection` when that catalog has been read already (a highlight
+  // never starts a read), else the defaults.
+  void on_highlight_text(const std::string &id, const Json &params) {
+    auto text = string_at(params, {"text"});
+    if (!text) return reply_error(id, k_invalid_params, "text expected");
+    if (text->size() > options.full_semantic_tokens_limit) return reply_null(id);
+    const auto mode = string_at(params, {"sqlMode"});
+    Index_options o = options.defaults;
+    o.delimiter = ";";  // generated SQL; its DELIMITER commands still apply
+    apply_live_server(live_snapshot(string_at(params, {"connection"}).value_or("")).get(), o,
+                      !mode, true);
+    if (mode) o.sql_mode = normalize_sql_mode(*mode);
+    // Indexed in the job: the text may be megabytes long.
+    run_request(id, [this, text = std::make_shared<const std::string>(std::move(*text)),
+                     o = std::move(o)](Json_writer &w, Parser_cache &) {
+      Snapshot snap;
+      snap.text = text;
+      snap.index = std::make_shared<const Statement_index>(Statement_index::build(*text, o));
+      snap.lines = std::make_shared<const Line_map>(*text);
+      snap.version_id = o.version_id;
+      snap.index_options = o;
+      write_tokens(w, snap, 0, static_cast<uint32_t>(text->size()), true);
+    });
+  }
+
   void on_tokens_range(const std::string &id, Open_document *d, const Json &params) {
     const auto a = position_of(path(params, {"range", "start"}));
     const auto b = position_of(path(params, {"range", "end"}));
     if (d == nullptr || !a || !b) return reply_error(id, k_invalid_params, "range expected");
     const uint32_t begin = d->doc.offset(*a), end = d->doc.offset(*b);
     run_request(id, [this, snap = d->doc.snapshot(), begin, end](Json_writer &w, Parser_cache &) {
-      const auto data =
-          semantic_tokens(*snap, begin, std::max(end, begin + 1), *parse_pool, k_priority_request);
-      w.StartObject();
-      w.Key("data");
-      write_uints(w, data);
-      w.EndObject();
+      write_tokens(w, *snap, begin, std::max(end, begin + 1));
     });
+  }
+
+  // {data}: the semantic tokens of the statements of `snap` in [begin, end);
+  // with `names`, names too (identifier).
+  void write_tokens(Json_writer &w, const Snapshot &snap, uint32_t begin, uint32_t end,
+                    bool names = false) {
+    const auto data = semantic_tokens(snap, begin, end, *parse_pool, k_priority_request, names);
+    w.StartObject();
+    w.Key("data");
+    write_uints(w, data);
+    w.EndObject();
   }
 
   // ---- P5: completion, hover, navigation

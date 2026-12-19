@@ -41,6 +41,7 @@ enum class Token_type : uint8_t {
   operator_,
   function,   // a name followed by "(": defaultLibrary for built-ins
   parameter,  // ? markers
+  identifier, // names, when asked for (statement_semantic_tokens' `names`)
 };
 constexpr uint8_t k_modifier_default_library = 1;
 
@@ -59,10 +60,12 @@ struct Semantic_token {
 // The tokens of statement `i`, in text order, from the lexer of its
 // sql_mode: keywords, literals, variables, operators, functions, and the
 // comments between tokens.  Identifiers are not classified here (that needs
-// the catalog).  A statement the lexer refuses gets its comments only.
+// the catalog); with `names`, every name is an identifier token (quotes
+// included), keywords used as names too (that costs a parse of the
+// statement).  A statement the lexer refuses gets its comments only.
 void statement_semantic_tokens(std::string_view text, const Statement_index &index, size_t i,
                                Parser_cache &cache, unsigned long version_id,
-                               std::vector<Semantic_token> *out);
+                               std::vector<Semantic_token> *out, bool names = false);
 
 // Appends `tokens` (in text order, not overlapping) to `data` in the LSP
 // relative encoding, one token per line a token covers.  `last` is the

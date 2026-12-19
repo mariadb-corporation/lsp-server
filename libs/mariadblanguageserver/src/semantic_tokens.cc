@@ -17,6 +17,7 @@
 
 #include "mdbls/semantic_tokens.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstring>
@@ -24,14 +25,16 @@
 #include <string>
 
 #include "mdbls/parser_pool.h"
+#include "mdbls/syntax_tree.h"
 #include "mdbparse.h"
 
 namespace mdbls {
 
 namespace {
 
-constexpr std::array<const char *, 8> k_types = {
-    "keyword", "string", "number", "comment", "variable", "operator", "function", "parameter"};
+constexpr std::array<const char *, 9> k_types = {"keyword",  "string",   "number",
+                                                 "comment",  "variable", "operator",
+                                                 "function", "parameter", "identifier"};
 constexpr std::array<const char *, 1> k_modifiers = {"defaultLibrary"};
 
 bool is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
@@ -122,6 +125,63 @@ Lexed lex(std::string_view sql, const Statement_mode &mode, Parser_cache &cache,
   return out;
 }
 
+// CREATE [OR REPLACE] REST [DATA] [MAPPING] VIEW|PROCEDURE|FUNCTION and
+// ALTER REST ...: the statements whose @INSERT, @SORTABLE and the like are
+// annotations (mrs_annotation in the grammar), not user variables.
+bool has_rest_annotations(const Lexed &lexed) {
+  size_t k = 0;
+  const auto at = [&](const char *name) {
+    return k < lexed.count && std::strcmp(lexed.tokens[k].name, name) == 0;
+  };
+  if (at("CREATE")) {
+    ++k;
+    if (at("OR_SYM")) k += 2;
+  } else if (at("ALTER")) {
+    ++k;
+  } else {
+    return false;
+  }
+  if (!at("REST_SYM")) return false;
+  ++k;
+  if (at("DATA_SYM")) ++k;
+  if (at("MAPPING_SYM")) ++k;
+  return at("VIEW_SYM") || at("PROCEDURE_SYM") || at("FUNCTION_SYM");
+}
+
+// The begin offsets (absolute) of the keywords statement `s` uses as names
+// (`id`, `name`, `title`, ...): in its parse tree, a keyword under a chain
+// of keyword_* rules whose first other ancestor is a name rule (ident,
+// ident_cli, label_ident, ident_table_alias, sp_decl_ident, ...), or a
+// field name of a REST view (mrs_graphql_allowed_keyword).  Sorted.
+// Empty when the statement does not parse that far.
+std::vector<uint32_t> keywords_as_names(std::string_view sql, uint32_t statement_begin,
+                                        const Statement_mode &mode, Parser_cache &cache,
+                                        unsigned long version_id) {
+  std::vector<uint32_t> out;
+  mdbp_parser *p = cache.get(mode.mode, version_id, true);
+  mdbp_result r;
+  if (p == nullptr || mdbp_parse_sql(p, sql.data(), sql.size(), &r) != MDBP_OK) return out;
+  const Syntax_tree tree = Syntax_tree::build(p, r, statement_begin);
+  for (uint32_t n = 0; n < tree.size(); ++n) {
+    if (!tree.is_token(n)) continue;
+    uint32_t up = tree.node(n).parent;
+    if (up != Syntax_tree::npos && std::strcmp(tree.name(up), "mrs_graphql_allowed_keyword") == 0) {
+      out.push_back(tree.begin(n));
+      continue;
+    }
+    bool chain = false;
+    while (up != Syntax_tree::npos && std::strncmp(tree.name(up), "keyword_", 8) == 0) {
+      chain = true;
+      up = tree.node(up).parent;
+    }
+    if (chain && up != Syntax_tree::npos && std::strstr(tree.name(up), "ident") != nullptr) {
+      out.push_back(tree.begin(n));
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
 }  // namespace
 
 std::span<const char *const> semantic_token_types() { return k_types; }
@@ -129,13 +189,18 @@ std::span<const char *const> semantic_token_modifiers() { return k_modifiers; }
 
 void statement_semantic_tokens(std::string_view text, const Statement_index &index, size_t i,
                                Parser_cache &cache, unsigned long version_id,
-                               std::vector<Semantic_token> *out) {
+                               std::vector<Semantic_token> *out, bool names) {
   const Statement &s = index.statements()[i];
   if (s.kind == Statement_kind::comment) {
     gap_comments(text, s.begin, s.body_end, out);
     return;
   }
   const std::string_view sql = index.text_of(text, s);
+  // Parsed before the lexing: the lexer's tokens are the parser's until
+  // its next run.
+  const std::vector<uint32_t> keyword_names =
+      names ? keywords_as_names(sql, s.begin, index.modes()[s.mode], cache, version_id)
+            : std::vector<uint32_t>{};
   mdbp_result r;
   const Lexed lexed = lex(sql, index.modes()[s.mode], cache, version_id, &r);
   if (lexed.tokens == nullptr) {
@@ -143,6 +208,7 @@ void statement_semantic_tokens(std::string_view text, const Statement_index &ind
     return;
   }
 
+  const bool rest = has_rest_annotations(lexed);
   uint32_t gap_from = s.begin;
   const char *prev = nullptr;  // the previous token's name
   uint32_t prev_end = 0;
@@ -157,8 +223,10 @@ void statement_semantic_tokens(std::string_view text, const Statement_index &ind
     const char first = begin < end ? text[begin] : '\0';
     std::optional<Semantic_token> tok;
 
+    // An '@' right after a name is that of user@host, except for the
+    // annotations of REST statements (id@SORTABLE).
     if (t.name[0] == '\'' && std::strcmp(t.name, "'@'") == 0 &&
-        !(prev != nullptr && prev_end == begin)) {
+        (rest || !(prev != nullptr && prev_end == begin))) {
       // @var, @'var', @@var, @@session.var: one variable token.
       size_t j = k + 1;
       uint8_t modifiers = 0;
@@ -172,7 +240,9 @@ void statement_semantic_tokens(std::string_view text, const Statement_index &ind
       }
       if (j < lexed.count && lexed.tokens[j].byte_start == lexed.tokens[j - 1].byte_end) {
         end = s.begin + static_cast<uint32_t>(lexed.tokens[j].byte_end);
-        out->push_back({begin, end, Token_type::variable, modifiers});
+        const bool annotation = rest && j == k + 1;  // @name, not @@name
+        out->push_back({begin, end, annotation ? Token_type::keyword : Token_type::variable,
+                        modifiers});
         gap_from = end;
         prev = lexed.tokens[j].name;
         prev_end = end;
@@ -192,11 +262,15 @@ void statement_semantic_tokens(std::string_view text, const Statement_index &ind
       if (next != nullptr && next->name[0] == '\'' && std::strcmp(next->name, "'('") == 0 &&
           next_begin == end && first != '`' && first != '"' && !names_an_object(prev)) {
         tok = Semantic_token{begin, end, Token_type::function, 0};
+      } else if (names) {
+        tok = Semantic_token{begin, end, Token_type::identifier, 0};
       }
     } else if (std::isalpha(static_cast<unsigned char>(first)) || first == '_') {
       if (next != nullptr && std::strcmp(next->name, "'('") == 0 && next_begin == end &&
           !names_an_object(prev) && std::strncmp(t.name, "IF_SYM", 6) != 0) {
         tok = Semantic_token{begin, end, Token_type::function, k_modifier_default_library};
+      } else if (std::binary_search(keyword_names.begin(), keyword_names.end(), begin)) {
+        tok = Semantic_token{begin, end, Token_type::identifier, 0};
       } else {
         tok = Semantic_token{begin, end, Token_type::keyword, 0};
       }
