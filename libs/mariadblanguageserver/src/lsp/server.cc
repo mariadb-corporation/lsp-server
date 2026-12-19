@@ -2231,7 +2231,7 @@ struct Server::Impl {
       snap.lines = std::make_shared<const Line_map>(*text);
       snap.version_id = o.version_id;
       snap.index_options = o;
-      write_tokens(w, snap, 0, static_cast<uint32_t>(text->size()));
+      write_tokens(w, snap, 0, static_cast<uint32_t>(text->size()), true);
     });
   }
 
@@ -2245,9 +2245,11 @@ struct Server::Impl {
     });
   }
 
-  // {data}: the semantic tokens of the statements of `snap` in [begin, end).
-  void write_tokens(Json_writer &w, const Snapshot &snap, uint32_t begin, uint32_t end) {
-    const auto data = semantic_tokens(snap, begin, end, *parse_pool, k_priority_request);
+  // {data}: the semantic tokens of the statements of `snap` in [begin, end);
+  // with `names`, names too (identifier).
+  void write_tokens(Json_writer &w, const Snapshot &snap, uint32_t begin, uint32_t end,
+                    bool names = false) {
+    const auto data = semantic_tokens(snap, begin, end, *parse_pool, k_priority_request, names);
     w.StartObject();
     w.Key("data");
     write_uints(w, data);

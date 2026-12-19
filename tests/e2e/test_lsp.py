@@ -36,7 +36,7 @@ BINARY = os.environ.get("MARIADB_LSP", str(ROOT / "build" / "bin" / "mariadb-lsp
 URI = "file:///test.sql"
 
 TOKEN_TYPES = ["keyword", "string", "number", "comment", "variable", "operator", "function",
-               "parameter"]
+               "parameter", "identifier"]
 
 
 def decode_tokens(text, data):
@@ -355,10 +355,11 @@ class Features(Lsp_test):
 
         self.assertEqual(highlight("SELECT \"ä\", 'ö' -- c\nFROM t;"), [
             (0, 0, "SELECT", "keyword"), (0, 7, "\"ä\"", "string"), (0, 12, "'ö'", "string"),
-            (0, 16, "-- c", "comment"), (1, 0, "FROM", "keyword")])
-        # ANSI_QUOTES: "ä" is a name, which has no token.
-        self.assertEqual(highlight("SELECT \"ä\";", sqlMode="ANSI_QUOTES"),
-                         [(0, 0, "SELECT", "keyword")])
+            (0, 16, "-- c", "comment"), (1, 0, "FROM", "keyword"), (1, 5, "t", "identifier")])
+        # ANSI_QUOTES: "ä" is a name; `id` is a keyword used as a name.
+        self.assertEqual(highlight("SELECT \"ä\", id FROM `d`.t;", sqlMode="ANSI_QUOTES"), [
+            (0, 0, "SELECT", "keyword"), (0, 7, "\"ä\"", "identifier"), (0, 12, "id", "identifier"),
+            (0, 15, "FROM", "keyword"), (0, 20, "`d`", "identifier"), (0, 24, "t", "identifier")])
         self.assertIn((0, 51, "@INSERT", "keyword"), highlight(
             "CREATE REST VIEW /a ON SERVICE /s SCHEMA /d AS d.t @INSERT { id: id };"))
         # A connection never read starts no reading; an unknown sql_mode

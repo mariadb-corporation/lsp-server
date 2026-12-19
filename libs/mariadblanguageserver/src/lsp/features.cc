@@ -354,7 +354,7 @@ void selection_ranges(Json_writer &w, const Snapshot &s, std::span<const Positio
 }
 
 std::vector<uint32_t> semantic_tokens(const Snapshot &s, uint32_t begin, uint32_t end,
-                                      Parser_pool &pool, int priority) {
+                                      Parser_pool &pool, int priority, bool names) {
   const auto &index = *s.index;
   const auto &stmts = index.statements();
   size_t last = index.find(begin);
@@ -374,7 +374,7 @@ std::vector<uint32_t> semantic_tokens(const Snapshot &s, uint32_t begin, uint32_
   std::vector<std::vector<Semantic_token>> parts(groups.size());
   pool.run_all(priority, groups.size(), [&](size_t g, Parser_cache &cache) {
     for (size_t i = groups[g].first; i < groups[g].second; ++i) {
-      statement_semantic_tokens(*s.text, index, i, cache, s.version_id, &parts[g]);
+      statement_semantic_tokens(*s.text, index, i, cache, s.version_id, &parts[g], names);
     }
   });
   std::vector<uint32_t> data;
