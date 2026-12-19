@@ -4286,9 +4286,12 @@ class Editor {
     // The foreign keys using the column go before the change and come back
     // after it: MariaDB refuses to change the type of such a column (1833).
     // It keeps them through a change of anything else (place, comment,
-    // nullability; MariaDB 12.3), where dropping them would only force a
-    // copy of the table to add them back.
-    const bool keeps_keys = !renamed && same_type(*column, nc) && same_word(column->charset, nc.charset) &&
+    // nullability; MariaDB 12.3, 13.2), where dropping them would only force a
+    // copy of the table to add them back.  The type as written must match
+    // too: a request's column_type may be the outline's, left as it was
+    // when the type changed.
+    const bool keeps_keys = !renamed && same_type(*column, nc) && same_sql(column->type, nc.type) &&
+                            same_word(column->charset, nc.charset) &&
                             same_word(column->collation, nc.collation);
     std::vector<std::pair<std::string, Foreign_key>> fks;  // (table, key), copied: the rename rebuilds
     if (!keeps_keys) {
@@ -4405,6 +4408,10 @@ class Editor {
         return std::nullopt;
       }
     }
+    // The definition changes where it is too, so the MODIFY changes only
+    // the place: MariaDB refuses a MODIFY of the type of a column a foreign
+    // key of the script uses (1833).
+    if (!change(changes, m.range.begin, m.range.end, m.def)) return fail();
     const std::string sql = m.st.kw("ALTER TABLE") + " " + m.st.id(m.table.name) + " " + m.st.kw("MODIFY COLUMN") +
                             " " + m.def_alone + " " + place;
     if (!insert_statement(changes, std::max(*after_k, m.k), laid_out(sql, m.st, false), m.st, false)) return fail();

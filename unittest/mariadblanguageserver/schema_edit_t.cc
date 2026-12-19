@@ -1116,18 +1116,18 @@ TEST(Schema_edit, modify_column_moves_in_alter_table) {
                                                     R"j(", "type": "INT", "nullable": false}, )j" + place + "}"))),
                 "");
   };
-  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (e INT, f INT);\n"
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (e INT, f INT NOT NULL);\n"
             "ALTER TABLE t MODIFY COLUMN f INT NOT NULL FIRST;\n",
             moved("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (e INT, f INT);\n", "f", R"("first": true)"));
-  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT;\nALTER TABLE t ADD COLUMN x INT AFTER a;\n"
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT NOT NULL;\nALTER TABLE t ADD COLUMN x INT AFTER a;\n"
             "ALTER TABLE t MODIFY COLUMN d INT NOT NULL AFTER x;\n",
             moved("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT;\nALTER TABLE t ADD COLUMN x INT AFTER a;\n",
                   "d", R"("after": "x")"));
-  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT, ADD COLUMN x INT;\n"
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT NOT NULL, ADD COLUMN x INT;\n"
             "ALTER TABLE t MODIFY COLUMN d INT NOT NULL AFTER x;\n",
             moved("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT, ADD COLUMN x INT;\n", "d",
                   R"("after": "x")"));
-  EXPECT_EQ("CREATE TABLE t (id INT PRIMARY KEY, a INT);\nALTER TABLE t ADD COLUMN x INT;\n"
+  EXPECT_EQ("CREATE TABLE t (id INT NOT NULL PRIMARY KEY, a INT);\nALTER TABLE t ADD COLUMN x INT;\n"
             "ALTER TABLE t MODIFY COLUMN id INT NOT NULL AFTER x;\n",
             moved("CREATE TABLE t (id INT PRIMARY KEY, a INT);\nALTER TABLE t ADD COLUMN x INT;\n", "id",
                   R"("after": "x")"));
@@ -1163,7 +1163,12 @@ TEST(Schema_edit, modify_column_keeps_foreign_keys_when_its_type_stays) {
   EXPECT_EQ((std::vector<std::string>{"ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT NOT NULL COMMENT 'who' FIRST",
                                       "ALTER TABLE `customer` MODIFY COLUMN `id` INT NOT NULL AUTO_INCREMENT AFTER `name`"}),
             migration(r));
-  // A new type, or a rename, still takes the keys off and back.
+  // A new type, or a rename, still takes the keys off and back; so does a
+  // new type sent with the outline's column_type of the old one.
+  const auto r3 = ok(edit(k_shop, {}, request("shop", R"j({"op": "modify_column", "table": "orders", "column": "customer_id",
+      "new_column": {"name": "customer_id", "type": "BIGINT", "column_type": "int(11)"}})j")));
+  EXPECT_EQ(3u, migration(r3).size());
+  // A rename:
   const auto r2 = ok(edit(k_shop, {}, request("shop", R"j({"op": "modify_column", "table": "orders", "column": "customer_id",
       "new_column": {"name": "client_id", "type": "INT", "nullable": false}})j")));
   EXPECT_EQ(3u, migration(r2).size());

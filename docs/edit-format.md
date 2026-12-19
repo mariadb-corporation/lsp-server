@@ -233,7 +233,9 @@ has above it (a banner's comment lines not counted); no banner is written.
   COLUMN`, `MODIFY` or `CHANGE` clause gets `AFTER x` or `FIRST` in place of the one it has.
   Otherwise (`after` defined later, or a column of `ADD COLUMN (a INT, b INT)`), as for
   `add_column`, a new `ALTER TABLE t MODIFY COLUMN c ... AFTER x` (without the column's own
-  `PRIMARY KEY` or `UNIQUE`) goes after the statement that defines `after`. Either way the
+  `PRIMARY KEY` or `UNIQUE`) goes after the statement that defines `after`, and the column's
+  definition changes where it is too (a foreign key of the script refuses a `MODIFY` of its
+  type, 1833). Either way the
   outline lists the column there. A place a later statement of the script undoes (a `MODIFY c
   FIRST` after it) is refused by the self-check. The migration is the whole definition with
   the place, `MODIFY COLUMN c ... AFTER x` or `FIRST`, also when only the place changes.
@@ -562,7 +564,7 @@ Each statement says what it does, so a program need not read its SQL:
 | `add_routine` | the `CREATE PROCEDURE` or `FUNCTION` as written; with the note `routine-created` | `create` `procedure` or `function` |
 | `drop_table`, `drop_view`, `drop_routine` | `DROP TABLE t`, `DROP VIEW v`, `DROP PROCEDURE p` (or `FUNCTION`) | `drop` `table`, `view`, `procedure` or `function` |
 | `add_column` | `ALTER TABLE t ADD COLUMN c ...`, with `FIRST` or `AFTER x` when the request gave one | `add` `column` |
-| `modify_column` | `ALTER TABLE t MODIFY COLUMN c ...`, or `CHANGE COLUMN old new ...` when renamed, with `FIRST` or `AFTER x` when the request gave one; when foreign keys (of the table or of others) use the column and its type, character set or collation changes, or it is renamed, `ALTER TABLE x DROP FOREIGN KEY fk` for each before it and `ALTER TABLE x ADD CONSTRAINT fk FOREIGN KEY ...` after it, as MariaDB refuses to change the type of such a column (error 1833); a change of anything else (place, comment, nullability) keeps the keys, which MariaDB 12.3 allows, so the table is not copied to add them back; an unnamed key cannot be dropped by name (note `no-migration`) | `drop` `foreign_key` for each key dropped first, `alter` `column`, then `add` `foreign_key` for each added back |
+| `modify_column` | `ALTER TABLE t MODIFY COLUMN c ...`, or `CHANGE COLUMN old new ...` when renamed, with `FIRST` or `AFTER x` when the request gave one; when foreign keys (of the table or of others) use the column and its type (as written, and its `column_type` when both sides have one), character set or collation changes, or it is renamed, `ALTER TABLE x DROP FOREIGN KEY fk` for each before it and `ALTER TABLE x ADD CONSTRAINT fk FOREIGN KEY ...` after it, as MariaDB refuses to change the type of such a column (error 1833); a change of anything else (place, comment, nullability) keeps the keys, which MariaDB 12.3 and 13.2 allow, so the table is not copied to add them back; an unnamed key cannot be dropped by name (note `no-migration`) | `drop` `foreign_key` for each key dropped first, `alter` `column`, then `add` `foreign_key` for each added back |
 | `drop_column` | `ALTER TABLE t DROP COLUMN c` | `drop` `column` |
 | `set_table_options` | `ALTER TABLE t ENGINE=... COMMENT='...'` with the options given a value; a removed option has no statement (note `no-migration`) | `alter` `table_options` |
 | `add_index` | `ALTER TABLE t ADD [UNIQUE\|FULLTEXT\|SPATIAL\|VECTOR] INDEX name (...)`, `ADD PRIMARY KEY (...)` | `add` `index` or `primary_key` |
