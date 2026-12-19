@@ -227,14 +227,16 @@ has above it (a banner's comment lines not counted); no banner is written.
 - **A column moves** with `modify_column`'s `after` (a column of the table as it is when the
   edit runs, earlier edits' renames included) or `first: true`; both is `bad-request`, as is
   `after` naming the column itself (by its name now or its new one), and a column the table
-  does not have is `unknown-object`. Its element of the `CREATE TABLE` moves there, with the
-  comments on its lines, so the outline lists it there. Where its last definition is an
-  `ALTER TABLE ... ADD COLUMN`, `MODIFY` or `CHANGE` clause, that clause gets the place
-  (`AFTER x` or `FIRST`, in place of the one it has); a column of the `CREATE TABLE` cannot go
-  after one an `ALTER TABLE` adds, nor can a column of `ADD COLUMN (a INT, b INT)` move
-  (`unsupported`). A place a later statement of the script undoes (a `MODIFY c FIRST` after
-  it) is refused by the self-check. The migration is the whole definition with the place,
-  `MODIFY COLUMN c ... AFTER x` or `FIRST`, also when only the place changes.
+  does not have is `unknown-object`. When `after` is defined before the column's last
+  definition (or the column goes first), that definition takes the place: its element of the
+  `CREATE TABLE` moves there, with the comments on its lines, or its `ALTER TABLE ... ADD
+  COLUMN`, `MODIFY` or `CHANGE` clause gets `AFTER x` or `FIRST` in place of the one it has.
+  Otherwise (`after` defined later, or a column of `ADD COLUMN (a INT, b INT)`), as for
+  `add_column`, a new `ALTER TABLE t MODIFY COLUMN c ... AFTER x` (without the column's own
+  `PRIMARY KEY` or `UNIQUE`) goes after the statement that defines `after`. Either way the
+  outline lists the column there. A place a later statement of the script undoes (a `MODIFY c
+  FIRST` after it) is refused by the self-check. The migration is the whole definition with
+  the place, `MODIFY COLUMN c ... AFTER x` or `FIRST`, also when only the place changes.
 - **`set_table_options`** changes the `CREATE TABLE`'s options; an option an `ALTER TABLE`
   sets later wins over it, so the self-check refuses such an edit. Option names are the
   outline's (`engine`, `charset`, `collation`, `comment`, `auto_increment`, `row_format`,
@@ -417,9 +419,8 @@ confirms the drop.
 **Column order.** The columns end in the order sent. The fewest columns move: those outside
 the longest common order of the script's columns and the table sent's. Each moved column is a
 `modify_column` with its place, `MODIFY COLUMN c ... AFTER x` or `FIRST`, and its element of
-the `CREATE TABLE` moves with the comments on its lines; a column an `ALTER TABLE` defines
-gets its place in that clause. A column of the `CREATE TABLE` cannot go after one an `ALTER
-TABLE` defines (`unsupported`, naming that column).
+the `CREATE TABLE` moves with the comments on its lines, or its `ALTER TABLE` clause gets the
+place, or a `MODIFY` of its own follows, as for `modify_column` (above).
 
 **What no op changes** is refused with `unsupported`, naming it: a different `PARTITION BY`,
 `WITH SYSTEM VERSIONING`, `PERIOD FOR`, `TEMPORARY`, or row start or end column. So is a
@@ -685,7 +686,7 @@ A refused request writes no edits, whatever edits before the failing one did:
 | Kind | When |
 | --- | --- |
 | `bad-request` | the request is not JSON of format 1, a member is missing, empty, unknown or of the wrong type, a new name is too long, a routine name is ambiguous without `kind`, a column's type is not a MariaDB data type, a definition does not parse, or `after` and `first` are both given or `after` names the column that moves; an add op's `at` or `form` that cannot be followed ([Placement](#placement)) |
-| `unsupported` | an op this binary does not do or does not know (a newer binary may), or a column added to a table whose columns the script does not list (`CREATE TABLE ... AS SELECT`, `LIKE`); for `replace_table`, a change no op makes (partitioning, system versioning, a period, `TEMPORARY`), a column to move that an `ALTER TABLE` defines, or the last column of a `CREATE TABLE` to drop |
+| `unsupported` | an op this binary does not do or does not know (a newer binary may), or a column added to a table whose columns the script does not list (`CREATE TABLE ... AS SELECT`, `LIKE`); for `replace_table`, a change no op makes (partitioning, system versioning, a period, `TEMPORARY`), or the last column of a `CREATE TABLE` to drop |
 | `unknown-object` | the table, column, view, routine, trigger, event or sequence is not in the outline, nor the table or column a foreign key references, nor the column `after` names, nor a trigger's table (a view is not one) or the trigger its `order` names; `drop_trigger`'s `table` is not the trigger's |
 | `name-taken` | the new name is taken: by a table, view or sequence for a table, view or sequence (they share a namespace), by a column of the table, by a routine of the same kind, by an index of the table, by a foreign key of the schema, by a trigger or an event of the schema for a trigger or event; a second primary key (use `set_primary_key`); a change of case only is a rename |
 | `referenced` | `drop_table` of a table another table's foreign key references; `drop_column` of a column a foreign key uses; `drop_index` or `set_primary_key` taking away the index a foreign key or an `AUTO_INCREMENT` column needs; `drop_trigger` of a trigger another one follows or precedes; `drop_sequence` of a sequence a `CREATE TABLE` or `ALTER TABLE` names |

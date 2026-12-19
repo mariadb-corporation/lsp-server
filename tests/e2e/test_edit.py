@@ -855,20 +855,36 @@ def edit_script(script, edits, **request):
     return 0, result, edited
 
 
-@unittest.skipUnless(sandbox.mariadbd() and sandbox.shell_bin_dir(), "no mariadbd or no MariaDB Shell")
-class Replace_table_on_a_server(unittest.TestCase):
-    """replace_table as msm uses it: the agent's CREATE TABLE outlined and
-    sent.  On a server, the migration run on the old script's tables (rows
-    in them, foreign_key_checks=0 as MSM deploys) must give the tables the
-    edited script creates, and those the agent's SQL creates."""
+def migration_sql(result):
+    """The migration of an edit's answer as one script."""
+    return "".join(m["sql"] + ";\n" for m in result["migration"])
+
+
+_server = None
+
+
+def tearDownModule():
+    if _server is not None:
+        _server.stop()
+
+
+class Server_case(unittest.TestCase):
+    """Tests on the module's sandbox server, started once for all."""
 
     @classmethod
     def setUpClass(cls):
-        cls.server = sandbox.Sandbox()
+        global _server
+        if _server is None:
+            _server = sandbox.Sandbox()
+        cls.server = _server
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.stop()
+    def deploy(self, schema, script):
+        self.deploy_all({schema: script})
+
+    def deploy_all(self, scripts):
+        """Each schema made anew from its script, in one call."""
+        self.server.sql("".join("DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s`; USE `%s`; %s\n"
+                                % (schema, schema, schema, script) for schema, script in scripts.items()))
 
     def show(self, schema, table):
         """SHOW CREATE TABLE without the AUTO_INCREMENT counter, the keys
@@ -878,9 +894,13 @@ class Replace_table_on_a_server(unittest.TestCase):
         keys = sorted(line for line in lines if re.match(r"  (KEY|UNIQUE KEY|FULLTEXT|SPATIAL|CONSTRAINT) ", line))
         return "\n".join([line for line in lines if line not in keys] + keys)
 
-    def deploy(self, schema, script):
-        self.server.sql("DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s`; USE `%s`; %s"
-                        % (schema, schema, schema, script))
+
+@unittest.skipUnless(sandbox.mariadbd() and sandbox.shell_bin_dir(), "no mariadbd or no MariaDB Shell")
+class Replace_table_on_a_server(Server_case):
+    """replace_table as msm uses it: the agent's CREATE TABLE outlined and
+    sent.  On a server, the migration run on the old script's tables (rows
+    in them, foreign_key_checks=0 as MSM deploys) must give the tables the
+    edited script creates, and those the agent's SQL creates."""
 
     def replace(self, old, new, table, rows="", renames=None, tables=None, as_new=True):
         """The answer of the replace; `tables`: those compared (`table`)."""
@@ -890,10 +910,9 @@ class Replace_table_on_a_server(unittest.TestCase):
         code, result, edited = edit_script(old, [edit])
         self.assertEqual(code, 0, result)
         self.assertTrue(all(m["edit"] == 0 for m in result["migration"]))
-        migration = "".join(m["sql"] + ";\n" for m in result["migration"])
-        self.deploy("migrated", old + "\n" + rows + "\nSET foreign_key_checks = 0;\n" + migration)
-        self.deploy("edited", edited)
-        self.deploy("sent", new)
+        migration = migration_sql(result)
+        self.deploy_all({"migrated": old + "\n" + rows + "\nSET foreign_key_checks = 0;\n" + migration,
+                         "edited": edited, "sent": new})
         for t in tables or [table]:
             self.assertEqual(self.show("migrated", t), self.show("edited", t), migration)
             if as_new:
@@ -1034,30 +1053,11 @@ class Replace_table_on_a_server(unittest.TestCase):
 
 
 @unittest.skipUnless(sandbox.mariadbd() and sandbox.shell_bin_dir(), "no mariadbd or no MariaDB Shell")
-class Column_moves_on_a_server(unittest.TestCase):
+class Column_moves_on_a_server(Server_case):
     """modify_column with after/first as the Table Editor sends it: the
     moves in the new order, each after the column just before it.  The
-    migration, merged or not, run on the old tables (with rows) must give
+    migration, merged and not, run on the old tables (with rows) must give
     the tables the edited script creates, in the order asked for."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.server = sandbox.Sandbox()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.stop()
-
-    def deploy(self, schema, script):
-        self.server.sql("DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s`; USE `%s`; %s"
-                        % (schema, schema, schema, script))
-
-    def show(self, schema):
-        return self.server.query("SHOW CREATE TABLE `%s`.`t`" % schema)
-
-    def order(self, schema):
-        return self.server.query("SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM "
-                                 "information_schema.COLUMNS WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = 't'" % schema)
 
     @staticmethod
     def moves(columns, order, changed=()):
@@ -1079,20 +1079,30 @@ class Column_moves_on_a_server(unittest.TestCase):
             now.insert(now.index(before) + 1 if before else 0, c)
         return edits
 
-    def check(self, script, columns, order, changed=(), merge_alters=True):
+    def check(self, script, columns, order, changed=()):
+        """The answer with merge_alters; both migrations run."""
         edits = self.moves(columns, order, changed)
-        request = {"merge_alters": True} if merge_alters else {}
-        code, result, edited = edit_script(script, edits, **request)
-        self.assertEqual(code, 0, result)
-        migration = "".join(m["sql"] + ";\n" for m in result["migration"])
         rows = "INSERT INTO t VALUES (%s);\n" % ", ".join(str(k) for k in range(len(columns)))
-        self.deploy("migrated", script + rows + "SET foreign_key_checks = 0;\n" + migration)
-        self.deploy("edited", edited)
-        self.assertEqual(self.order("migrated"), ",".join(order), migration)
-        self.assertEqual(self.show("migrated"), self.show("edited"), migration)
-        values = self.server.query("SELECT CONCAT_WS(',', %s) FROM migrated.t" % ", ".join(order))
-        self.assertEqual(values, ",".join(str(list(columns).index(c)) for c in order), migration)
-        return result
+        results, scripts = {}, {}
+        for merged in (True, False):
+            code, result, edited = edit_script(script, edits, merge_alters=merged)
+            self.assertEqual(code, 0, result)
+            results[merged] = result
+            scripts["migrated_%d" % merged] = script + rows + "SET foreign_key_checks = 0;\n" + migration_sql(result)
+        scripts["edited"] = edited
+        self.deploy_all(scripts)
+        migrations = "\n".join(migration_sql(r) for r in results.values())
+        # Each migrated table's column order and its row, in that order.
+        got = self.server.query("SELECT CONCAT_WS('|', %s)" % ", ".join(
+            "(SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = 't'), (SELECT CONCAT_WS(',', %s) FROM `%s`.t)"
+            % (m, ", ".join(order), m) for m in ("migrated_1", "migrated_0")))
+        want = ",".join(order) + "|" + ",".join(str(list(columns).index(c)) for c in order)
+        self.assertEqual(got, want + "|" + want, migrations)
+        shown = self.show("edited", "t")
+        for m in ("migrated_1", "migrated_0"):
+            self.assertEqual(self.show(m, "t"), shown, migrations)
+        return results[True]
 
     def test_moves_in_the_create_table(self):
         columns = {c: "INT" for c in "abcdef"}
@@ -1102,9 +1112,8 @@ class Column_moves_on_a_server(unittest.TestCase):
         orders = [list("fabcde"), list("bcdefa"), list("fedcba"), list("acebdf"), list("badcfe")]
         orders += [rng.sample(list(columns), len(columns)) for _ in range(10)]
         for order in orders:
-            for merge_alters in (True, False):
-                with self.subTest(order="".join(order), merge_alters=merge_alters):
-                    self.check(script, columns, order, changed=order[:1], merge_alters=merge_alters)
+            with self.subTest(order="".join(order)):
+                self.check(script, columns, order, changed=order[:1])
 
     def test_moves_merged_into_one_statement(self):
         columns = {c: "INT" for c in "abcd"}
@@ -1128,14 +1137,11 @@ class Column_moves_on_a_server(unittest.TestCase):
         self.assertEqual([m["sql"] for m in result["migration"]], [
             "ALTER TABLE `orders` MODIFY COLUMN `customer_id` INT NOT NULL FIRST",
             "ALTER TABLE `customer` MODIFY COLUMN `id` INT NOT NULL AUTO_INCREMENT AFTER `name`"])
-        migration = "".join(m["sql"] + ";\n" for m in result["migration"])
-        self.deploy("migrated", script + "INSERT INTO customer VALUES (1, 'a'); INSERT INTO orders VALUES (1, 'x', 1);\n"
-                    + migration)
-        self.deploy("edited", edited)
+        migration = migration_sql(result)
+        self.deploy_all({"migrated": script + "INSERT INTO customer VALUES (1, 'a');\n"
+                         "INSERT INTO orders VALUES (1, 'x', 1);\n" + migration, "edited": edited})
         for t in ("customer", "orders"):
-            shown = [re.sub(r" AUTO_INCREMENT=\d+", "", self.server.query("SHOW CREATE TABLE %s.`%s`" % (d, t)))
-                     for d in ("migrated", "edited")]
-            self.assertEqual(shown[0], shown[1], migration)
+            self.assertEqual(self.show("migrated", t), self.show("edited", t), migration)
 
     def test_moves_in_alter_table_clauses(self):
         script = ("CREATE TABLE t (a INT, b INT, c INT);\n"
@@ -1143,15 +1149,18 @@ class Column_moves_on_a_server(unittest.TestCase):
                   "ALTER TABLE t MODIFY c INT FIRST;\n"
                   "ALTER TABLE t MODIFY b INT;\n")
         columns = {"c": "INT", "a": "INT", "d": "INT", "b": "INT"}
-        for order in (list("cabd"), list("cbad"), list("bcad")):
+        # In its own clause; after a column a later statement defines (a
+        # MODIFY of its own after that statement: cdba).
+        for order in (list("cabd"), list("cbad"), list("bcad"), list("cdba")):
             with self.subTest(order="".join(order)):
                 self.check(script, columns, order)
-        # `d` first in its ADD COLUMN: the later MODIFY c FIRST still puts
-        # `c` before it, which the self-check sees.
-        code, result, _ = edit_script(script, self.moves(columns, list("dcab")))
-        self.assertEqual(code, 1)
-        self.assertEqual(result["error"]["kind"], "self-check")
-
+        # First in its own definition (`d` in its ADD COLUMN, `a` in the
+        # CREATE TABLE): the later MODIFY c FIRST still puts `c` before it,
+        # which the self-check sees.
+        for order in (list("dcab"), list("abcd")):
+            code, result, _ = edit_script(script, self.moves(columns, order))
+            self.assertEqual(code, 1)
+            self.assertEqual(result["error"]["kind"], "self-check")
 
 if __name__ == "__main__":
     unittest.main()

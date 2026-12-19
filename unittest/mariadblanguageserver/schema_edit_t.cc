@@ -1071,6 +1071,17 @@ TEST(Schema_edit, modify_column_moves) {
   const Table *t = table(r3, "", "t");
   ASSERT_NE(nullptr, t);
   EXPECT_EQ("a", t->columns[2].name);
+  // Every item's comment goes with it, the last one's too, and to the end.
+  const std::string commented = "CREATE TABLE t (\n  a INT, -- a\n  b INT, -- b\n  c INT -- c\n);\n";
+  auto moved = [&](const std::string &column, const std::string &place) {
+    return text(ok(edit(commented, {}, request("", R"j({"op": "modify_column", "table": "t", "column": ")j" + column +
+                                                       R"j(", "new_column": {"name": ")j" + column +
+                                                       R"j(", "type": "INT"}, )j" + place + "}"))),
+                "");
+  };
+  EXPECT_EQ("CREATE TABLE t (\n  c INT, -- c\n  a INT, -- a\n  b INT -- b\n);\n", moved("c", R"("first": true)"));
+  EXPECT_EQ("CREATE TABLE t (\n  b INT, -- b\n  c INT, -- c\n  a INT -- a\n);\n", moved("a", R"("after": "c")"));
+  EXPECT_EQ("CREATE TABLE t (\n  a INT, -- a\n  c INT, -- c\n  b INT -- b\n);\n", moved("c", R"("after": "a")"));
 }
 
 // A column whose last definition is an ALTER TABLE clause gets its place
@@ -1095,11 +1106,31 @@ TEST(Schema_edit, modify_column_moves_in_alter_table) {
                                       "ALTER TABLE `t` MODIFY COLUMN `d` INT FIRST",
                                       "ALTER TABLE `t` MODIFY COLUMN `b` BIGINT FIRST"}),
             migration(r));
-  // ADD COLUMN (list) takes no place.
-  const auto e = failed(edit("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (e INT, f INT);\n", {},
-                             request("", R"j({"op": "modify_column", "table": "t", "column": "f",
-      "new_column": {"name": "f", "type": "INT"}, "first": true})j")));
-  EXPECT_EQ("unsupported", e.kind);
+  // Where the column's definition cannot take the place (ADD COLUMN of a
+  // list; a column it goes after that a later clause or statement adds):
+  // a MODIFY of its own after the statement that defines that column, as
+  // add_column does, without the column's key.
+  auto moved = [](const std::string &before, const std::string &column, const std::string &place) {
+    return text(ok(edit(before, {}, request("", R"j({"op": "modify_column", "table": "t", "column": ")j" + column +
+                                                    R"j(", "new_column": {"name": ")j" + column +
+                                                    R"j(", "type": "INT", "nullable": false}, )j" + place + "}"))),
+                "");
+  };
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (e INT, f INT);\n"
+            "ALTER TABLE t MODIFY COLUMN f INT NOT NULL FIRST;\n",
+            moved("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN (e INT, f INT);\n", "f", R"("first": true)"));
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT;\nALTER TABLE t ADD COLUMN x INT AFTER a;\n"
+            "ALTER TABLE t MODIFY COLUMN d INT NOT NULL AFTER x;\n",
+            moved("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT;\nALTER TABLE t ADD COLUMN x INT AFTER a;\n",
+                  "d", R"("after": "x")"));
+  EXPECT_EQ("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT, ADD COLUMN x INT;\n"
+            "ALTER TABLE t MODIFY COLUMN d INT NOT NULL AFTER x;\n",
+            moved("CREATE TABLE t (a INT);\nALTER TABLE t ADD COLUMN d INT, ADD COLUMN x INT;\n", "d",
+                  R"("after": "x")"));
+  EXPECT_EQ("CREATE TABLE t (id INT PRIMARY KEY, a INT);\nALTER TABLE t ADD COLUMN x INT;\n"
+            "ALTER TABLE t MODIFY COLUMN id INT NOT NULL AFTER x;\n",
+            moved("CREATE TABLE t (id INT PRIMARY KEY, a INT);\nALTER TABLE t ADD COLUMN x INT;\n", "id",
+                  R"("after": "x")"));
 }
 
 TEST(Schema_edit, modify_column_move_requests) {
@@ -3143,12 +3174,14 @@ TEST(Schema_edit, replace_table_moves_the_fewest_columns) {
                               {"name": "a", "type": "INT"}, {"name": "b", "type": "INT"}]})j"))));
   EXPECT_EQ("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN c INT FIRST;\n", text(r3, ""));
   EXPECT_EQ(std::vector<std::string>{"ALTER TABLE `t` MODIFY COLUMN `c` INT FIRST"}, migration(r3));
-  // A column of the CREATE TABLE cannot go after one an ALTER TABLE adds.
-  const auto e = failed(edit("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN c INT;\n", {},
-                             request("", replace_table(R"j({"name": "t", "columns": [{"name": "b", "type": "INT"},
-                                 {"name": "c", "type": "INT"}, {"name": "a", "type": "INT"}]})j"))));
-  EXPECT_EQ("unsupported", e.kind);
-  EXPECT_EQ("the column `t`.`c` is defined by an ALTER TABLE: the column order cannot be changed there", e.message);
+  // A column of the CREATE TABLE after one an ALTER TABLE adds: a MODIFY
+  // after that statement.
+  const auto r4 = ok(edit("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN c INT;\n", {},
+                          request("", replace_table(R"j({"name": "t", "columns": [{"name": "b", "type": "INT"},
+                              {"name": "c", "type": "INT"}, {"name": "a", "type": "INT"}]})j"))));
+  EXPECT_EQ("CREATE TABLE t (a INT, b INT);\nALTER TABLE t ADD COLUMN c INT;\nALTER TABLE t MODIFY COLUMN a INT AFTER c;\n",
+            text(r4, ""));
+  EXPECT_EQ(std::vector<std::string>{"ALTER TABLE `t` MODIFY COLUMN `a` INT AFTER `c`"}, migration(r4));
 }
 
 TEST(Schema_edit, replace_table_renames) {

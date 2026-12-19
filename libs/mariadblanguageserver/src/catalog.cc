@@ -1658,7 +1658,7 @@ bool Catalog_fold::alter(uint32_t n) {
           // AFTER names a column of the table without this one.
           const auto was = static_cast<size_t>(it - tb->columns.begin());
           tb->columns.erase(it);
-          const size_t at = std::min(place(op).value_or(was), tb->columns.size());
+          const size_t at = place(op).value_or(was);
           tb->columns.insert(tb->columns.begin() + static_cast<ptrdiff_t>(at), std::move(c));
         } else {
           *it = std::move(c);
