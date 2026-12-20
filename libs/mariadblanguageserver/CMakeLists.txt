@@ -35,6 +35,7 @@ add_library(mariadblanguageserver STATIC
   src/lsp/server.cc
   src/lsp/transport.cc
   src/mcp_catalog.cc
+  src/migration_fold.cc
   src/navigation.cc
   src/outline.cc
   src/schema_edit.cc

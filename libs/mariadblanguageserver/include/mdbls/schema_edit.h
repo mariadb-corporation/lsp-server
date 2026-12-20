@@ -271,6 +271,13 @@ struct Migration_statement : Migration_clause {
 // stay where they are.  Every ALTER TABLE gets its `clauses`.
 void merge_alter_statements(std::vector<Migration_statement> &migration);
 
+// Clause `later` cannot go into the ALTER TABLE of the earlier clause
+// `earlier`: the pairs merge_alter_statements keeps apart.
+bool alter_clauses_conflict(const Alter_names &earlier, const Alter_names &later);
+// An ALTER TABLE of `table` with these clauses touches table `other`: it is
+// `other`, or one of its foreign keys references it.
+bool alter_touches(const std::string &table, const std::vector<Alter_names> &clauses, const std::string &other);
+
 struct Edit_result {
   std::vector<Edited_file> files;  // the script, then each included file once
   std::vector<Migration_statement> migration;

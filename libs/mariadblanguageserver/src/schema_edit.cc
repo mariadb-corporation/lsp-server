@@ -334,6 +334,12 @@ bool touches(const std::string &table, const std::vector<Alter_names> &clauses, 
 
 }  // namespace
 
+bool alter_clauses_conflict(const Alter_names &earlier, const Alter_names &later) { return conflicts(earlier, later); }
+
+bool alter_touches(const std::string &table, const std::vector<Alter_names> &clauses, const std::string &other) {
+  return touches(table, clauses, other);
+}
+
 std::optional<Edit_op> edit_op_from_string(std::string_view op) {
   for (const auto &o : k_ops) {
     if (op == o.name) return o.op;
@@ -454,6 +460,9 @@ std::string edit_ops_json() {
   w.Bool(true);
   // modify_column takes `after` and `first`.
   w.Key("column_moves");
+  w.Bool(true);
+  // `edit --fold` folds a migration (migration_fold.h).
+  w.Key("fold_migration");
   w.Bool(true);
   w.EndObject();
   return buf.GetString();

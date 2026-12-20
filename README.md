@@ -57,6 +57,9 @@ mariadb-lsp edit --edits R.json --source-dir DIR -
                                   # keys, views, routines) applied to an MSM script and its
                                   # includes: text edits, migration DDL, new outline as JSON
                                   # (docs/edit-format.md); writes no file
+mariadb-lsp edit --fold R.json    # a migration's statements folded into the fewest that
+                                  # do the same (an ADD COLUMN takes a later MODIFY), as
+                                  # JSON (docs/edit-format.md)
 mariadb-lsp describe FILE         # what each statement does, as JSON: verb, kind, flags,
                                   # the objects it names, REST service and schema
                                   # (docs/describe-format.md)
