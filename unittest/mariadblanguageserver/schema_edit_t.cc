@@ -25,6 +25,7 @@
 #include <variant>
 
 #include "mdbls/completion.h"
+#include "mdbls/migration_fold.h"
 #include "mdbls/schema_edit.h"
 #include "mdbls/source_include.h"
 
@@ -3807,6 +3808,321 @@ TEST(Schema_edit_other_schema, a_qualified_key_to_a_later_table_goes_after_it) {
   const size_t alter = t.find("ALTER TABLE a ADD CONSTRAINT fk_ab");
   ASSERT_NE(std::string::npos, alter) << t;
   EXPECT_LT(t.find("CREATE TABLE b"), alter) << t;
+}
+
+
+// ---------------------------------------------------------------------------
+// edit --fold (fold_migration)
+
+using Sqls = std::vector<std::string>;
+using Froms = std::vector<std::vector<size_t>>;
+
+// The answer's rules: every input once, `from` ascending, each statement at
+// its first input's place, a statement of one input that input's text.
+void expect_well_formed(const Sqls &in, const Fold_result &r) {
+  std::vector<int> seen(in.size(), 0);
+  size_t last = 0;
+  for (size_t k = 0; k < r.statements.size(); ++k) {
+    const auto &s = r.statements[k];
+    ASSERT_FALSE(s.from.empty());
+    EXPECT_TRUE(std::is_sorted(s.from.begin(), s.from.end()));
+    if (k > 0) {
+      EXPECT_LT(last, s.from[0]);
+    }
+    last = s.from[0];
+    for (const size_t i : s.from) ++seen.at(i);
+    if (s.from.size() == 1) {
+      EXPECT_EQ(in[s.from[0]], s.sql);
+    }
+  }
+  for (const size_t i : r.removed) ++seen.at(i);
+  for (size_t i = 0; i < in.size(); ++i) EXPECT_EQ(1, seen[i]) << "input " << i;
+}
+
+Fold_result fold(const Sqls &in, const std::string &schema = "") {
+  Parser_cache cache;
+  const Fold_result r = fold_migration({schema, in}, cache);
+  expect_well_formed(in, r);
+  // Folding the answer again changes nothing.
+  Sqls out;
+  for (const auto &s : r.statements) out.push_back(s.sql);
+  const Fold_result again = fold_migration({schema, out}, cache);
+  EXPECT_TRUE(again.removed.empty());
+  Sqls twice;
+  for (const auto &s : again.statements) twice.push_back(s.sql);
+  EXPECT_EQ(out, twice);
+  return r;
+}
+
+Sqls sqls(const Fold_result &r) {
+  Sqls out;
+  for (const auto &s : r.statements) out.push_back(s.sql);
+  return out;
+}
+
+Froms froms(const Fold_result &r) {
+  Froms out;
+  for (const auto &s : r.statements) out.push_back(s.from);
+  return out;
+}
+
+// The clause `clause` of the last input does not fold: it is in a
+// statement still, with no input removed.
+void expect_not_folded(const Sqls &in, const std::string &clause) {
+  const auto r = fold(in);
+  EXPECT_TRUE(r.removed.empty());
+  EXPECT_TRUE(std::any_of(r.statements.begin(), r.statements.end(), [&](const Folded_statement &s) {
+    return s.sql.find(clause) != std::string::npos && s.from.back() == in.size() - 1;
+  })) << ::testing::PrintToString(sqls(r));
+  EXPECT_NE(1u, r.statements.size()) << ::testing::PrintToString(sqls(r));
+}
+
+// The inputs come back as they are.
+void expect_kept(const Sqls &in, const std::string &schema = "") {
+  const auto r = fold(in, schema);
+  EXPECT_EQ(in, sqls(r));
+  EXPECT_TRUE(r.removed.empty());
+}
+
+TEST(Fold_migration, grammar_symbols) { EXPECT_EQ(std::vector<std::string>{}, fold_missing_grammar_symbols()); }
+
+TEST(Fold_migration, request) {
+  const auto r = parse_fold_request(R"j({"format": 1, "schema": "notes", "statements": [{"sql": "SELECT 1"}]})j");
+  ASSERT_TRUE(std::holds_alternative<Fold_request>(r));
+  EXPECT_EQ("notes", std::get<Fold_request>(r).schema);
+  EXPECT_EQ(Sqls{"SELECT 1"}, std::get<Fold_request>(r).statements);
+  for (const char *bad : {"[]", R"j({"format": 2, "statements": []})j", R"j({"format": 1})j",
+                          R"j({"format": 1, "statements": [{"sql": 1}]})j",
+                          R"j({"format": 1, "statements": [{"sql": "x", "comment": "y"}]})j",
+                          R"j({"format": 1, "statements": [], "edits": []})j",
+                          R"j({"format": 1, "schema": 1, "statements": []})j"}) {
+    const auto e = parse_fold_request(bad);
+    ASSERT_TRUE(std::holds_alternative<Edit_error>(e)) << bad;
+    EXPECT_EQ("bad-request", std::get<Edit_error>(e).kind);
+    EXPECT_EQ(std::string::npos, fold_error_json(std::get<Edit_error>(e)).find("\"edit\""));
+  }
+  EXPECT_TRUE(fold({}).statements.empty());
+}
+
+TEST(Fold_migration, an_add_takes_a_later_modify) {
+  const auto r = fold({"ALTER TABLE `note` ADD COLUMN `description` longtext AFTER `updated_at`",
+                       "ALTER TABLE `note` MODIFY COLUMN `description` mediumtext"});
+  EXPECT_EQ(Sqls{"ALTER TABLE `note` ADD COLUMN `description` mediumtext AFTER `updated_at`"}, sqls(r));
+  EXPECT_EQ((Froms{{0, 1}}), froms(r));
+  ASSERT_TRUE(r.statements[0].tagged);
+  EXPECT_EQ(Migration_action::add, r.statements[0].tag.action);
+  EXPECT_EQ(Migration_object::column, r.statements[0].tag.object);
+  EXPECT_EQ("description", r.statements[0].tag.name);
+  EXPECT_EQ("note", r.statements[0].tag.table);
+  const std::string json = fold_result_json(r);
+  EXPECT_EQ(R"j({"format":1,"statements":[{"sql":"ALTER TABLE `note` ADD COLUMN `description` mediumtext AFTER `updated_at`","from":[0,1],"action":"add","object":"column","name":"description","table":"note"}],"removed":[]})j",
+            json);
+  // The later place wins; a CHANGE renames the new column.
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` ADD COLUMN `d` int FIRST"},
+            sqls(fold({"ALTER TABLE `t` ADD COLUMN `c` int AFTER `a`", "ALTER TABLE `t` CHANGE `c` `d` int FIRST"})));
+}
+
+TEST(Fold_migration, an_add_folds_only_when_the_rows_get_the_same_value) {
+  // NULL either way, or one default of one type.
+  EXPECT_EQ(1u, fold({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t MODIFY c bigint DEFAULT NULL"}).statements.size());
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` ADD COLUMN c int NOT NULL DEFAULT 1 COMMENT 'x'"},
+            sqls(fold({"ALTER TABLE t ADD COLUMN c int NOT NULL DEFAULT 1",
+                       "ALTER TABLE t MODIFY c int NOT NULL DEFAULT 1 COMMENT 'x'"})));
+  EXPECT_EQ(1u, fold({"ALTER TABLE t ADD COLUMN c int NOT NULL", "ALTER TABLE t MODIFY c int NOT NULL COMMENT 'x'"})
+                    .statements.size());
+  // Rows would get another value.
+  expect_kept({"ALTER TABLE t ADD COLUMN c int NOT NULL DEFAULT 1", "ALTER TABLE t MODIFY c int NOT NULL DEFAULT 2"});
+  expect_kept({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t MODIFY c int NOT NULL DEFAULT 0"});
+  expect_kept({"ALTER TABLE t ADD COLUMN c int NOT NULL DEFAULT 1", "ALTER TABLE t MODIFY c decimal(5,2) NOT NULL DEFAULT 1"});
+  expect_kept({"ALTER TABLE t ADD COLUMN c timestamp", "ALTER TABLE t MODIFY c timestamp NULL"});
+  EXPECT_EQ(1u, fold({"ALTER TABLE t ADD COLUMN c timestamp", "ALTER TABLE t MODIFY c timestamp COMMENT 'x'"})
+                    .statements.size());
+  // Generated, AUTO_INCREMENT, a sequence.
+  expect_kept({"ALTER TABLE t ADD COLUMN c int AS (a + 1)", "ALTER TABLE t MODIFY c int AS (a + 2)"});
+  expect_kept({"ALTER TABLE t ADD COLUMN c int NOT NULL AUTO_INCREMENT", "ALTER TABLE t MODIFY c bigint NOT NULL AUTO_INCREMENT"});
+  expect_kept({"ALTER TABLE t ADD COLUMN c int DEFAULT (NEXTVAL(s))", "ALTER TABLE t MODIFY c int DEFAULT (NEXTVAL(s)) COMMENT 'x'"});
+}
+
+TEST(Fold_migration, a_place_moves_up_only_where_no_other_column_is_placed) {
+  // As written u, e, d; d placed again after u would give u, d, e.
+  expect_not_folded({"ALTER TABLE t ADD COLUMN d int AFTER u", "ALTER TABLE t ADD COLUMN e int AFTER u",
+                     "ALTER TABLE t MODIFY d int AFTER u"},
+                    "MODIFY d int AFTER u");
+  // Without a place of its own the column stays where the ADD put it.
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` ADD COLUMN d bigint AFTER u, ADD COLUMN e int AFTER u"},
+            sqls(fold({"ALTER TABLE t ADD COLUMN d int AFTER u", "ALTER TABLE t ADD COLUMN e int AFTER u",
+                       "ALTER TABLE t MODIFY d bigint"})));
+  // AFTER a column added in between.
+  expect_not_folded({"ALTER TABLE t ADD COLUMN d int", "ALTER TABLE t ADD COLUMN e int", "ALTER TABLE t MODIFY d int AFTER e"},
+                    "MODIFY d int AFTER e");
+  // The ADD keeps its place: what happens to its own anchor later does
+  // not matter.
+  EXPECT_EQ((Sqls{"ALTER TABLE `t` ADD COLUMN d bigint AFTER u", "ALTER TABLE t DROP COLUMN u"}),
+            sqls(fold({"ALTER TABLE t ADD COLUMN d int AFTER u", "ALTER TABLE t DROP COLUMN u",
+                       "ALTER TABLE t MODIFY d bigint"})));
+}
+
+TEST(Fold_migration, a_modify_takes_a_later_one) {
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` MODIFY COLUMN c varchar(40)"},
+            sqls(fold({"ALTER TABLE t MODIFY c varchar(5)", "ALTER TABLE t MODIFY c varchar(40)"})));
+  // A narrowing, then a widening: the last one, always (the documented
+  // difference).
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` MODIFY COLUMN c decimal(10,2)"},
+            sqls(fold({"ALTER TABLE t MODIFY c int", "ALTER TABLE t MODIFY c decimal(10,2)"})));
+  // A CHANGE from the first name to the last.
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` CHANGE COLUMN `a` c bigint"},
+            sqls(fold({"ALTER TABLE t CHANGE `a` b int", "ALTER TABLE t CHANGE b c bigint"})));
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` CHANGE COLUMN a b bigint AFTER x"},
+            sqls(fold({"ALTER TABLE t CHANGE a b int AFTER x", "ALTER TABLE t MODIFY b bigint"})));
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` CHANGE COLUMN a b bigint"},
+            sqls(fold({"ALTER TABLE t MODIFY a int", "ALTER TABLE t CHANGE a b bigint"})));
+  // Back to the first name: a MODIFY.
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` MODIFY COLUMN a bigint"},
+            sqls(fold({"ALTER TABLE t CHANGE a b int", "ALTER TABLE t CHANGE b a bigint"})));
+  const auto r = fold({"ALTER TABLE t CHANGE a b int", "ALTER TABLE t MODIFY b bigint"});
+  EXPECT_EQ(Migration_action::alter, r.statements[0].tag.action);
+  EXPECT_EQ("a", r.statements[0].tag.name);
+  EXPECT_EQ("b", r.statements[0].tag.new_name);
+  // A RENAME COLUMN is not a definition to fold into.
+  expect_not_folded({"ALTER TABLE t RENAME COLUMN a TO b", "ALTER TABLE t ADD INDEX ia (a2)", "ALTER TABLE t MODIFY b bigint"},
+                    "MODIFY b bigint");
+}
+
+TEST(Fold_migration, an_add_and_a_drop_fold_to_nothing) {
+  auto r = fold({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t DROP COLUMN c"});
+  EXPECT_TRUE(r.statements.empty());
+  EXPECT_EQ((std::vector<size_t>{0, 1}), r.removed);
+  r = fold({"ALTER TABLE t ADD INDEX ix (a)", "ALTER TABLE t DROP INDEX ix"});
+  EXPECT_EQ((std::vector<size_t>{0, 1}), r.removed);
+  r = fold({"ALTER TABLE t ADD CONSTRAINT ck CHECK (a > 0)", "ALTER TABLE t DROP CONSTRAINT ck"});
+  EXPECT_EQ((std::vector<size_t>{0, 1}), r.removed);
+  // A check in between needs no index.
+  r = fold({"ALTER TABLE t ADD INDEX ix (a)", "ALTER TABLE t ADD CONSTRAINT ck CHECK (a > 0)", "ALTER TABLE t DROP INDEX ix"});
+  EXPECT_EQ(Sqls{"ALTER TABLE t ADD CONSTRAINT ck CHECK (a > 0)"}, sqls(r));
+  EXPECT_EQ((std::vector<size_t>{0, 2}), r.removed);
+  // What is left of a statement stays.
+  r = fold({"ALTER TABLE t ADD COLUMN c int, ADD COLUMN d int", "ALTER TABLE t DROP COLUMN c"});
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` ADD COLUMN d int"}, sqls(r));
+  EXPECT_EQ((Froms{{0, 1}}), froms(r));
+  // A foreign key leaves its index, a primary key its NOT NULL columns
+  // (MariaDB 12.3): as written.
+  expect_kept({"ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES r (id)", "ALTER TABLE t DROP FOREIGN KEY fk"});
+  expect_kept({"ALTER TABLE t ADD PRIMARY KEY (a)", "ALTER TABLE t DROP PRIMARY KEY"});
+  // Something in between names it.
+  expect_not_folded({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t ADD INDEX ic (c)", "ALTER TABLE t DROP COLUMN c"},
+                    "DROP COLUMN c");
+  expect_not_folded({"ALTER TABLE t ADD INDEX ix (a)", "ALTER TABLE t MODIFY a bigint", "ALTER TABLE t DROP INDEX ix"},
+                    "DROP INDEX ix");
+}
+
+TEST(Fold_migration, alter_tables_of_a_table_merge) {
+  const auto r = fold({"ALTER TABLE t ADD COLUMN a int", "ALTER TABLE u ADD COLUMN x int", "ALTER TABLE t ADD INDEX ia (a)"});
+  EXPECT_EQ((Sqls{"ALTER TABLE `t` ADD COLUMN a int, ADD INDEX ia (a)", "ALTER TABLE u ADD COLUMN x int"}), sqls(r));
+  EXPECT_EQ((Froms{{0, 2}, {1}}), froms(r));
+  EXPECT_EQ(Migration_object::table, r.statements[0].tag.object);
+  // A foreign key dropped and added again under its name: two statements.
+  expect_kept({"ALTER TABLE t DROP FOREIGN KEY fk", "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES r (id)"});
+}
+
+TEST(Fold_migration, barriers) {
+  const std::string add = "ALTER TABLE t ADD COLUMN c int";
+  const std::string modify = "ALTER TABLE t MODIFY c bigint";
+  for (const char *between : {"UPDATE t SET c = 1", "CREATE TABLE x (a int)", "DROP VIEW v", "RENAME TABLE x TO y",
+                              "CREATE INDEX ic ON t (c)", "ALTER TABLE t ALTER COLUMN c SET DEFAULT 1",
+                              "ALTER TABLE t ENGINE = InnoDB", "ALTER TABLE t ADD COLUMN z int, ALGORITHM = INSTANT",
+                              "ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4", "ALTER TABLE t FORCE",
+                              "ALTER TABLE t RENAME TO t2", "ALTER TABLE x ADD CONSTRAINT fx FOREIGN KEY (a) REFERENCES t (c)",
+                              "ALTER TABLE x DROP FOREIGN KEY fx", "this is no SQL"}) {
+    SCOPED_TRACE(between);
+    expect_kept({add, between, modify});
+  }
+  // An ALTER TABLE of an independent table is no barrier.
+  EXPECT_EQ((Sqls{"ALTER TABLE `t` ADD COLUMN c bigint", "ALTER TABLE x ADD COLUMN z int"}),
+            sqls(fold({add, "ALTER TABLE x ADD COLUMN z int", modify})));
+  // Statements the fold does not read stay as written.
+  expect_kept({"ALTER TABLE t ADD COLUMN IF NOT EXISTS c int", modify});
+  expect_kept({"ALTER TABLE t ADD COLUMN (c int, d int)", modify});
+  expect_kept({add, "ALTER TABLE t MODIFY IF EXISTS c bigint"});
+  expect_kept({"ALTER TABLE t ADD COLUMN c int UNIQUE", modify});
+  expect_kept({"ALTER TABLE t ADD COLUMN c int CHECK (c > 0)", modify});
+  expect_kept({"ALTER ONLINE TABLE t ADD COLUMN c int", modify});
+}
+
+TEST(Fold_migration, schema_qualifiers) {
+  const Sqls in = {"ALTER TABLE `notes`.`t` ADD COLUMN c int", "ALTER TABLE t MODIFY c bigint"};
+  EXPECT_EQ(Sqls{"ALTER TABLE `t` ADD COLUMN c bigint"}, sqls(fold(in, "notes")));
+  expect_kept(in, "other");
+  expect_kept(in);
+}
+
+TEST(Fold_migration, what_lies_between_must_not_name_it) {
+  expect_not_folded({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t ADD COLUMN d int DEFAULT (c + 1)",
+                     "ALTER TABLE t MODIFY c bigint"},
+                    "MODIFY c bigint");
+  expect_not_folded({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t ADD COLUMN d int AFTER c",
+                     "ALTER TABLE t MODIFY c bigint"},
+                    "MODIFY c bigint");
+  expect_not_folded({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t ADD CONSTRAINT k CHECK (`c` > 0)",
+                     "ALTER TABLE t MODIFY c bigint"},
+                    "MODIFY c bigint");
+  // An expression naming other columns only.
+  EXPECT_EQ((Sqls{"ALTER TABLE `t` ADD COLUMN c bigint, ADD CONSTRAINT k CHECK (a > 0)"}),
+            sqls(fold({"ALTER TABLE t ADD COLUMN c int", "ALTER TABLE t ADD CONSTRAINT k CHECK (a > 0)",
+                       "ALTER TABLE t MODIFY c bigint"})));
+  // A definition naming a column added in between does not move up past it.
+  expect_not_folded({"ALTER TABLE t MODIFY c int", "ALTER TABLE t ADD COLUMN d int", "ALTER TABLE t MODIFY c int AS (d) VIRTUAL"},
+                    "MODIFY c int AS (d) VIRTUAL");
+  // A rename's old name added again: the later MODIFY may not move up past
+  // it, though the column it changes is another one.
+  expect_not_folded({"ALTER TABLE t CHANGE a b int", "ALTER TABLE t ADD INDEX ia (a2), ADD COLUMN a int",
+                     "ALTER TABLE t MODIFY b bigint"},
+                    "MODIFY b bigint");
+  // A definition with an expression moves up past nothing.
+  expect_not_folded({"ALTER TABLE t MODIFY c int", "ALTER TABLE t ADD COLUMN d int", "ALTER TABLE t MODIFY c int DEFAULT (d)"},
+                    "MODIFY c int DEFAULT (d)");
+}
+
+TEST(Fold_migration, a_statement_folds_whole_or_not_at_all) {
+  // The DROP FOREIGN KEY cannot join the first statement: neither moves.
+  expect_kept({"ALTER TABLE t ADD COLUMN c int, ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES r (id)",
+               "ALTER TABLE t MODIFY c bigint, DROP FOREIGN KEY fk"});
+  // What is left of an ADD and a DROP stays where its own statement is.
+  expect_kept({"ALTER TABLE t ADD COLUMN x int", "ALTER TABLE u ADD COLUMN y int",
+               "ALTER TABLE t DROP COLUMN x, ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES u (id)"});
+}
+
+// Random runs of the statements the table editor sends: the answer keeps
+// its rules and folds again to itself.
+TEST(Fold_migration, random_runs_keep_the_rules) {
+  std::mt19937 rng(20261220);
+  const std::vector<std::string> columns = {"a", "b", "c", "d"};
+  const std::vector<std::string> defs = {"int", "bigint", "varchar(10)", "int NOT NULL DEFAULT 1", "text", "int AS (a + 1)"};
+  auto pick = [&](const auto &v) { return v[rng() % v.size()]; };
+  for (int run = 0; run < 400; ++run) {
+    Sqls in;
+    const int n = 2 + static_cast<int>(rng() % 7);
+    for (int k = 0; k < n; ++k) {
+      const std::string table = rng() % 4 == 0 ? "u" : "t";
+      std::string clause;
+      switch (rng() % 9) {
+        case 0: clause = "ADD COLUMN " + pick(columns) + " " + pick(defs) + (rng() % 2 ? " AFTER " + pick(columns) : ""); break;
+        case 1: clause = "MODIFY " + pick(columns) + " " + pick(defs) + (rng() % 3 == 0 ? " FIRST" : ""); break;
+        case 2: clause = "CHANGE " + pick(columns) + " " + pick(columns) + " " + pick(defs); break;
+        case 3: clause = "DROP COLUMN " + pick(columns); break;
+        case 4: clause = "ADD INDEX i" + pick(columns) + " (" + pick(columns) + ")"; break;
+        case 5: clause = "DROP INDEX i" + pick(columns); break;
+        case 6: clause = "ADD CONSTRAINT f" + pick(columns) + " FOREIGN KEY (" + pick(columns) + ") REFERENCES " +
+                         (table == "t" ? "u" : "t") + " (" + pick(columns) + ")"; break;
+        case 7: clause = "DROP FOREIGN KEY f" + pick(columns); break;
+        default: in.push_back("UPDATE " + table + " SET a = 1"); continue;
+      }
+      if (rng() % 3 == 0) clause += ", ADD COLUMN e" + std::to_string(k) + " int";
+      in.push_back("ALTER TABLE " + table + " " + clause);
+    }
+    SCOPED_TRACE(::testing::PrintToString(in));
+    fold(in);
+    if (::testing::Test::HasFailure()) break;
+  }
 }
 
 }  // namespace

@@ -153,6 +153,8 @@ class Edit_fixture(unittest.TestCase):
         self.assertIs(listed["referenced_schemas"], True)
         # And modify_column's after and first.
         self.assertIs(listed["column_moves"], True)
+        # And edit --fold.
+        self.assertIs(listed["fold_migration"], True)
         # In any order of the arguments.
         self.assertEqual(subprocess.run([BINARY, "--ops", "edit"], capture_output=True, text=True).stdout,
                          answer.stdout)
@@ -1192,6 +1194,212 @@ class Column_moves_on_a_server(Server_case):
                 migration = migration_sql(result)
                 self.deploy_all({"migrated": script + rows + migration, "edited": edited})
                 self.assertEqual(self.show("migrated", "t"), self.show("edited", "t"), edited)
+
+def fold(statements, schema=None, *options):
+    """The exit code and answer of `edit --fold` (stdin)."""
+    request = {"format": 1, "statements": [{"sql": s} for s in statements]}
+    if schema:
+        request["schema"] = schema
+    answer = subprocess.run([BINARY, "edit", "--fold", "-", *options], input=json.dumps(request).encode(),
+                            capture_output=True, timeout=120)
+    return answer.returncode, json.loads(answer.stdout) if answer.stdout.strip() else answer.stderr.decode()
+
+
+class Fold_cli(unittest.TestCase):
+    """edit --fold as msm runs it: the request, the answer, the errors."""
+
+    def test_the_answer(self):
+        code, answer = fold(["ALTER TABLE `note` ADD COLUMN `description` longtext AFTER `updated_at`",
+                             "ALTER TABLE `note` MODIFY COLUMN `description` mediumtext",
+                             "UPDATE note SET title = 'x'"])
+        self.assertEqual(code, 0, answer)
+        self.assertEqual(answer, {"format": 1, "statements": [
+            {"sql": "ALTER TABLE `note` ADD COLUMN `description` mediumtext AFTER `updated_at`", "from": [0, 1],
+             "action": "add", "object": "column", "name": "description", "table": "note"},
+            {"sql": "UPDATE note SET title = 'x'", "from": [2]}], "removed": []})
+
+    def test_errors(self):
+        for request in ("[]", '{"format": 2, "statements": []}', '{"format": 1, "statements": [{"sql": 1}]}'):
+            answer = subprocess.run([BINARY, "edit", "--fold", "-"], input=request.encode(), capture_output=True)
+            self.assertEqual(answer.returncode, 1, request)
+            error = json.loads(answer.stdout)["error"]
+            self.assertEqual(error["kind"], "bad-request")
+            self.assertNotIn("edit", error)
+        # Usage: no SQL file, no --edits, and the request must be readable.
+        for args in (["edit", "--fold", "-", "x.sql"], ["edit", "--fold", "-", "--edits", "e.json"],
+                     ["describe", "--fold", "-"], ["edit", "--fold", "/nonexistent/request.json"]):
+            answer = subprocess.run([BINARY, *args], input=b"{}", capture_output=True)
+            self.assertEqual(answer.returncode, 2, args)
+            self.assertEqual(answer.stdout, b"", args)
+        # The sql_mode the statements are read in.
+        code, answer = fold(['ALTER TABLE "t" ADD COLUMN c int', "ALTER TABLE t MODIFY c bigint"], None,
+                            "--sql-mode", "ANSI_QUOTES")
+        self.assertEqual([s["sql"] for s in answer["statements"]], ["ALTER TABLE `t` ADD COLUMN c bigint"])
+
+
+@unittest.skipUnless(sandbox.mariadbd() and sandbox.shell_bin_dir(), "no mariadbd or no MariaDB Shell")
+class Fold_migration_on_a_server(Server_case):
+    """edit --fold: the statements as written and as folded, run on tables
+    with rows (foreign_key_checks=0, as MSM deploys), give the same tables
+    and the same rows."""
+
+    def rows(self, schema, table):
+        out = []
+        for line in self.server.sql("SELECT * FROM `%s`.`%s` ORDER BY 1" % (schema, table), "--json=raw").splitlines():
+            out.extend(json.loads(line).get("rows") or [])
+        return out
+
+    def check(self, base, rows, statements, tables, schema=None):
+        """The answer; the folded statements checked against the written ones."""
+        code, answer = fold(statements, schema)
+        self.assertEqual(code, 0, answer)
+        folded = [s["sql"] for s in answer["statements"]]
+        start = base + rows + "SET foreign_key_checks = 0;\n"
+        self.deploy_all({"written": start + "".join(s + ";\n" for s in statements),
+                         "folded": start + "".join(s + ";\n" for s in folded)})
+        for t in tables:
+            self.assertEqual(self.show("written", t), self.show("folded", t), folded)
+            self.assertEqual(self.rows("written", t), self.rows("folded", t), folded)
+        return answer
+
+    NOTE = ("CREATE TABLE note (id INT PRIMARY KEY, title VARCHAR(40), updated_at DATETIME, body TEXT);\n")
+    NOTE_ROWS = "INSERT INTO note VALUES (1, 'a', '2026-01-01 00:00:00', 'x'), (2, NULL, NULL, NULL);\n"
+
+    def test_an_add_takes_a_later_modify(self):
+        answer = self.check(self.NOTE, self.NOTE_ROWS, [
+            "ALTER TABLE `note` ADD COLUMN `description` longtext AFTER `updated_at`",
+            "ALTER TABLE `note` MODIFY COLUMN `description` mediumtext"], ["note"])
+        self.assertEqual([s["sql"] for s in answer["statements"]],
+                         ["ALTER TABLE `note` ADD COLUMN `description` mediumtext AFTER `updated_at`"])
+        # A rename, a place, a default the rows get either way.
+        answer = self.check(self.NOTE, self.NOTE_ROWS, [
+            "ALTER TABLE note ADD COLUMN n INT NOT NULL DEFAULT 3",
+            "ALTER TABLE note CHANGE n m INT NOT NULL DEFAULT 3 COMMENT 'the m' FIRST"], ["note"])
+        self.assertEqual(len(answer["statements"]), 1)
+
+    def test_an_add_another_value_would_fill_stays(self):
+        for later in ("MODIFY c INT NOT NULL DEFAULT 2", "MODIFY c DECIMAL(5,1) NOT NULL DEFAULT 1.5",
+                      "MODIFY c INT NULL DEFAULT 1"):
+            with self.subTest(later=later):
+                statements = ["ALTER TABLE note ADD COLUMN c INT NOT NULL DEFAULT 1", "ALTER TABLE note " + later]
+                answer = self.check(self.NOTE, self.NOTE_ROWS, statements, ["note"])
+                self.assertEqual([s["sql"] for s in answer["statements"]], statements)
+
+    def test_modifies_and_changes_take_the_last(self):
+        answer = self.check(self.NOTE, self.NOTE_ROWS, [
+            "ALTER TABLE note MODIFY title VARCHAR(60)",
+            "ALTER TABLE note CHANGE title name VARCHAR(80) DEFAULT ''",
+            "ALTER TABLE note CHANGE name label VARCHAR(100) AFTER body"], ["note"])
+        self.assertEqual([s["sql"] for s in answer["statements"]],
+                         ["ALTER TABLE `note` CHANGE COLUMN title label VARCHAR(100) AFTER body"])
+
+    def test_a_narrowing_then_a_widening_keeps_the_data(self):
+        # The documented difference: as written the narrowing rounds.
+        statements = ["ALTER TABLE p MODIFY price DECIMAL(10,1)", "ALTER TABLE p MODIFY price DECIMAL(10,2)"]
+        code, answer = fold(statements)
+        self.assertEqual([s["sql"] for s in answer["statements"]], ["ALTER TABLE `p` MODIFY COLUMN price DECIMAL(10,2)"])
+        start = "CREATE TABLE p (id INT PRIMARY KEY, price DECIMAL(10,2));\nINSERT INTO p VALUES (1, 1.25);\n"
+        self.deploy_all({"written": start + "".join(s + ";\n" for s in statements),
+                         "folded": start + answer["statements"][0]["sql"] + ";\n"})
+        self.assertEqual(self.show("written", "p"), self.show("folded", "p"))
+        self.assertEqual(self.server.query("SELECT CAST(price AS CHAR) FROM written.p"), "1.30")
+        self.assertEqual(self.server.query("SELECT CAST(price AS CHAR) FROM folded.p"), "1.25")
+
+    def test_an_add_and_a_drop_fold_to_nothing(self):
+        answer = self.check(self.NOTE, self.NOTE_ROWS, [
+            "ALTER TABLE note ADD COLUMN tmp INT, ADD COLUMN kept INT AFTER title",
+            "ALTER TABLE note ADD INDEX ix_body (body(10))",
+            "ALTER TABLE note ADD CONSTRAINT ck CHECK (id > 0)",
+            "ALTER TABLE note DROP COLUMN tmp",
+            "ALTER TABLE note DROP INDEX ix_body",
+            "ALTER TABLE note DROP CONSTRAINT ck"], ["note"])
+        self.assertEqual([s["sql"] for s in answer["statements"]], ["ALTER TABLE `note` ADD COLUMN kept INT AFTER title"])
+        self.assertEqual(answer["removed"], [1, 2, 4, 5])
+
+    def test_keys_that_leave_something_behind_stay(self):
+        # A foreign key leaves its index; a primary key its columns NOT NULL.
+        base = "CREATE TABLE r (id INT PRIMARY KEY);\nCREATE TABLE t (a INT, b INT);\n"
+        for statements in (["ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES r (id)",
+                             "ALTER TABLE t DROP FOREIGN KEY fk"],
+                            ["ALTER TABLE t ADD PRIMARY KEY (b)", "ALTER TABLE t DROP PRIMARY KEY"]):
+            with self.subTest(statements=statements):
+                answer = self.check(base, "", statements, ["t"])
+                self.assertEqual([s["sql"] for s in answer["statements"]], statements)
+
+    def test_alter_tables_merge_past_independent_ones(self):
+        base = self.NOTE + "CREATE TABLE tag (id INT PRIMARY KEY, name VARCHAR(10));\n"
+        answer = self.check(base, self.NOTE_ROWS + "INSERT INTO tag VALUES (1, 't');\n", [
+            "ALTER TABLE note ADD COLUMN c INT",
+            "ALTER TABLE tag ADD COLUMN d INT",
+            "ALTER TABLE note ADD INDEX ix_c (c)",
+            "ALTER TABLE note MODIFY c BIGINT"], ["note", "tag"])
+        self.assertEqual([s["from"] for s in answer["statements"]], [[0, 2], [1], [3]])
+
+    def test_barriers(self):
+        base = self.NOTE + "CREATE TABLE tag (id INT PRIMARY KEY, note_id INT);\n"
+        for between in ("UPDATE note SET c = 7", "ALTER TABLE tag ADD CONSTRAINT fk FOREIGN KEY (note_id) "
+                        "REFERENCES note (id)", "CREATE INDEX ic ON note (c)",
+                        "ALTER TABLE note ALTER COLUMN c SET DEFAULT 5"):
+            with self.subTest(between=between):
+                statements = ["ALTER TABLE note ADD COLUMN c INT", between, "ALTER TABLE note MODIFY c BIGINT"]
+                answer = self.check(base, self.NOTE_ROWS, statements, ["note", "tag"])
+                self.assertEqual([s["sql"] for s in answer["statements"]], statements)
+
+    def test_random_runs(self):
+        """Random runs of what the table editor saves; a run that fails as
+        written is not one."""
+        rng = random.Random(20261220)
+        types = ["INT", "BIGINT", "VARCHAR(10)", "VARCHAR(40)", "TEXT", "INT NOT NULL DEFAULT 1",
+                 "VARCHAR(10) DEFAULT '7'", "INT COMMENT 'c'"]
+        checked = 0
+        for run in range(200):
+            if checked == 25:
+                break
+            columns = ["a", "b"]
+            indexes = []
+            statements = []
+            for k in range(rng.randint(2, 7)):
+                op = rng.choice(["add", "add", "modify", "modify", "change", "drop", "index", "unindex", "update"])
+                place = rng.choice(["", "", " FIRST", " AFTER " + rng.choice(columns)])
+                if op == "add":
+                    name = "c%d" % k
+                    statements.append("ALTER TABLE t ADD COLUMN %s %s%s" % (name, rng.choice(types), place))
+                    columns.append(name)
+                elif op == "modify":
+                    statements.append("ALTER TABLE t MODIFY %s %s%s" % (rng.choice(columns), rng.choice(types), place))
+                elif op == "change":
+                    old = rng.choice(columns)
+                    new = "r%d" % k
+                    statements.append("ALTER TABLE t CHANGE %s %s %s" % (old, new, rng.choice(types)))
+                    columns[columns.index(old)] = new
+                    indexes = [(i, new if c == old else c) for i, c in indexes]
+                elif op == "drop" and len(columns) > 1:
+                    name = rng.choice(columns)
+                    statements.append("ALTER TABLE t DROP COLUMN " + name)
+                    columns.remove(name)
+                    indexes = [(i, c) for i, c in indexes if c != name]
+                elif op == "index":
+                    name = "i%d" % k
+                    column = rng.choice(columns)
+                    statements.append("ALTER TABLE t ADD INDEX %s (%s)" % (name, column))
+                    indexes.append((name, column))
+                elif op == "unindex" and indexes:
+                    name, _ = indexes.pop(rng.randrange(len(indexes)))
+                    statements.append("ALTER TABLE t DROP INDEX " + name)
+                elif op == "update":
+                    statements.append("UPDATE t SET %s = 7" % rng.choice(columns))
+            base = "CREATE TABLE t (id INT PRIMARY KEY, a VARCHAR(10), b INT);\n"
+            rows = "INSERT INTO t VALUES (1, '7', 7), (2, NULL, NULL);\n"
+            try:
+                self.deploy("written", base + rows + "SET foreign_key_checks = 0;\n" +
+                            "".join(s + ";\n" for s in statements))
+            except RuntimeError:
+                continue
+            with self.subTest(statements=statements):
+                self.check(base, rows, statements, ["t"])
+            checked += 1
+        self.assertGreaterEqual(checked, 20)
+
 
 if __name__ == "__main__":
     unittest.main()

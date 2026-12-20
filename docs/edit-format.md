@@ -30,7 +30,7 @@ error or an unreadable script or request.
 `edit ops:` line of `--help` lists the same, for people):
 
 ```json
-{"format": 1, "ops": ["rename_table", "rename_column", ...], "merge_alters": true, "placement": true, "referenced_schemas": true, "column_moves": true}
+{"format": 1, "ops": ["rename_table", "rename_column", ...], "merge_alters": true, "placement": true, "referenced_schemas": true, "column_moves": true, "fold_migration": true}
 ```
 
 A binary that answers `--ops` also tags each migration statement (`action`, `object`, ...)
@@ -43,7 +43,8 @@ listed. `referenced_schemas` is there when the binary understands the request me
 name ([Referenced schemas](#referenced-schemas)); an older one ignores it and refuses a
 foreign key into such a schema (`unknown-object`). `column_moves` is there when
 `modify_column` takes `after` and `first`; an older binary refuses them as unknown members
-(`bad-request`).
+(`bad-request`). `fold_migration` is there when the binary does `edit --fold`
+([Folding a migration](#folding-a-migration)); an older one exits 2 there.
 
 ## Request
 
@@ -659,6 +660,100 @@ An `ALTER TABLE` that nothing joined keeps its own tags and has `edits`, `spec` 
 `clauses` list of one too, so a program can read every `ALTER TABLE` the same way. `RENAME
 TABLE` and the other statements are left as they are, without these members. Without
 `merge_alters` no statement has them, but those of a `replace_table`.
+
+## Folding a migration
+
+`mariadb-lsp edit --fold REQUEST.json` (or `-` for stdin) takes the statements of a migration,
+in the order they run, and answers the fewest statements that leave the same tables and the
+same rows. msm runs it when it prepares a release, on its pending update (Section 240): each
+Save of the table editor appended its own statements there, so two Saves of one column give
+an `ADD COLUMN` and a `MODIFY` of it, and the `MODIFY` copies the table. It reads no script:
+there is no SQL file and no `--source-dir`. `--sql-mode` and `--version-id` say how the
+statements are read, as for `edit`; `--delimiter` is accepted and changes nothing.
+
+```json
+{"format": 1, "schema": "notes",
+ "statements": [{"sql": "ALTER TABLE `note` ADD COLUMN `description` longtext AFTER `updated_at`"},
+                {"sql": "ALTER TABLE `note` MODIFY COLUMN `description` mediumtext"}]}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `format` | 1 |
+| `schema` | optional: the schema unqualified names belong to; a statement naming its table with another schema's name, or with any when there is no `schema`, is a barrier |
+| `statements` | `{sql}` per statement, in execution order: one statement each, without its delimiter and without comments |
+
+Exit 0 with the answer, 1 with `{"error": {"kind": "bad-request", "message": "..."}}` (as for
+`edit`, without `edit`) when the request is not JSON of format 1 or a member is missing,
+unknown or of the wrong type, 2 for a usage error or an unreadable request. A statement that
+does not parse is no error: it is a barrier.
+
+```json
+{"format": 1,
+ "statements": [{"sql": "ALTER TABLE `note` ADD COLUMN `description` mediumtext AFTER `updated_at`",
+                 "from": [0, 1], "action": "add", "object": "column", "name": "description", "table": "note"}],
+ "removed": []}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `statements` | in execution order, each at the place of its first input |
+| `statements[].sql` | the statement; when `from` holds one input, that input's `sql` byte for byte |
+| `statements[].from` | the inputs it replaces, ascending |
+| `statements[].action`, `object`, `name`, `table`, `new_name` | an `ALTER TABLE` the fold reads: the tags `edit` gives its migration ([Migration](#migration)), `alter` `table` for one of several clauses. Other statements have none |
+| `removed` | the inputs that fold to nothing, ascending (a column added and dropped) |
+
+Every input is in one statement's `from` or in `removed`. Folding the answer again gives it
+back as it is.
+
+The fold works on the clauses of `ALTER TABLE` statements. A later clause moves up into an
+earlier clause of its table, which keeps its place:
+
+| Earlier | Later | Becomes |
+| --- | --- | --- |
+| `ADD COLUMN c` | `MODIFY c` or `CHANGE c d` | one `ADD COLUMN` with the later definition and name, when the rows the table has get the same value either way: both definitions nullable with no `DEFAULT` or `DEFAULT NULL`, or the same type, the same `DEFAULT` text and the same `NOT NULL` (a `TIMESTAMP` is `NOT NULL` unless it says `NULL`). Not when either is generated, `AUTO_INCREMENT` or has a sequence default |
+| `MODIFY c` or `CHANGE b c` | `MODIFY c` or `CHANGE c d` | the later definition, always: a `MODIFY`, or a `CHANGE` from the first name to the last |
+| `ADD COLUMN c` | `DROP COLUMN c` | nothing |
+| `ADD INDEX` / `UNIQUE` / `FULLTEXT` / `SPATIAL` `k` | `DROP INDEX k` | nothing |
+| `ADD CONSTRAINT k CHECK` | `DROP CONSTRAINT k` | nothing |
+
+The later clause's `FIRST` or `AFTER` comes with it; without one, the earlier clause's place
+stays. Then the `ALTER TABLE` statements of a table merge as [Merged ALTER TABLE
+statements](#merged-alter-table-statements) says.
+
+**A narrowing followed by a widening keeps data** that running the statements as written
+would lose: `MODIFY price DECIMAL(10,1)` and then `MODIFY price DECIMAL(10,2)` fold to the
+second, so `1.25` stays `1.25`, where the two statements give `1.30`. The same goes for a
+shorter `VARCHAR` (truncated, or refused under a strict `sql_mode`) and any conversion in
+between. The definition in between was never released.
+
+A clause moves up only when what lies between allows it:
+
+- Only `ALTER TABLE` statements lie between, the fold reads every clause of them, and those
+  of other tables neither are of this table nor have a foreign key referencing it; a
+  `DROP FOREIGN KEY` or `DROP CONSTRAINT`, of either table, does not say which table its key
+  references and keeps both apart. Any other statement is a barrier: DML, a `CREATE`, `DROP`
+  or `RENAME TABLE`, `CREATE INDEX`, a statement that does not parse.
+- The fold reads `ADD [COLUMN]` (one column), `MODIFY`, `CHANGE`, `DROP [COLUMN]`, `RENAME
+  COLUMN`, `ADD` and `DROP` of an index, the primary key, a foreign key and a `CHECK`. A
+  statement with any other clause stays as written and is a barrier: table options, `ALTER
+  COLUMN ... SET DEFAULT`, `CONVERT TO`, `PARTITION`, `ORDER BY`, `FORCE`, `RENAME TO`,
+  `ALGORITHM` and `LOCK`; and so is one with `IF [NOT] EXISTS`, `ONLINE`, `IGNORE` or `WAIT`,
+  a column's own `PRIMARY KEY`, `UNIQUE`, `REFERENCES` or `CHECK`, `SERIAL`, or `ADD COLUMN`
+  of a list.
+- Nothing between names the column (by its old or its new name, in a key, `AFTER`, or a word
+  of an expression), nor a column the later clause's `AFTER` or expression names. A key's
+  `DROP` moves up only when nothing between names the key or one of its columns.
+- A later clause with `FIRST` or `AFTER` moves up only when nothing between places another
+  column of the table: as written `ADD d AFTER u`, `ADD e AFTER u`, `MODIFY d ... AFTER u` give
+  `u, d, e`, and `d` placed at the `ADD` would give `u, e, d`.
+- The folded clause must go with the clauses before it in its statement, as merging says.
+- An input whose clauses would end up in two statements, or a statement that would not stand
+  at its first input's place, stays as written.
+
+A foreign key added and then dropped, and a primary key added and then dropped, stay as
+written: on MariaDB 12.3 the first leaves the key's index behind, the second its columns
+`NOT NULL`.
 
 ## Notes
 

@@ -64,6 +64,7 @@
 #include "mdbls/canonical.h"
 #include "mdbls/describe.h"
 #include "mdbls/outline.h"
+#include "mdbls/migration_fold.h"
 #include "mdbls/schema_edit.h"
 #include "mdbls/parser_pool.h"
 #include "mdbls/source_include.h"
@@ -107,6 +108,9 @@ const char *const k_usage =
     "           DDL and the edited outline as JSON; writes no file; exit 1 when\n"
     "           the edits are refused\n"
     "@EDIT_OPS@"
+    "           With --fold FILE in place of --edits and a SQL file: folds the\n"
+    "           statements of a migration into fewer that do the same, as JSON\n"
+    "           (docs/edit-format.md, Folding a migration)\n"
     "  format   print a SQL file with its statements laid out (queries, DML,\n"
     "           views, tables, routines, compound statements, GRANT, REVOKE,\n"
     "           users, REST SQL, when they parse; the rest, and the rows of a\n"
@@ -142,6 +146,7 @@ const char *const k_usage =
     "  --text             split: include each statement's text in the output\n"
     "  --at LINE:COL      complete: the position, 1-based (COL in characters)\n"
     "  --edits FILE       edit: the schema edits, JSON (docs/edit-format.md)\n"
+    "  --fold FILE        edit: the migration to fold, JSON (- for stdin)\n"
     "  --statements FILE  describe: the statements, a JSON array of strings, one\n"
     "                     statement per item, in place of FILE (- for stdin)\n"
     "  --request FILE     canonical: the request, JSON (- for stdin)\n"
@@ -221,6 +226,7 @@ struct Options {
   bool add_tables = true;  // complete: --no-add-tables
   std::string source_dir;  // --source-dir, absolute; "": the file's folder
   std::string edits;       // edit: --edits FILE
+  std::string fold;        // edit: --fold FILE
   std::string statements;  // describe: --statements FILE
   std::string request;     // canonical: --request FILE
   bool list_ops = false;   // edit: --ops
@@ -897,6 +903,10 @@ std::optional<Options> parse_args(int argc, char **argv) {
       const auto v = value();
       if (!v) return std::nullopt;
       o.edits = *v;
+    } else if (arg == "--fold") {
+      const auto v = value();
+      if (!v) return std::nullopt;
+      o.fold = *v;
     } else if (arg == "--statements") {
       const auto v = value();
       if (!v) return std::nullopt;
@@ -981,7 +991,7 @@ std::optional<Options> parse_args(int argc, char **argv) {
   }
   if (o.list_ops) {
     // The ops alone: no file, no --edits.
-    if (o.command != "edit" || !o.files.empty() || !o.edits.empty()) {
+    if (o.command != "edit" || !o.files.empty() || !o.edits.empty() || !o.fold.empty()) {
       std::cerr << "mariadb-lsp: --ops goes with edit alone\n";
       return std::nullopt;
     }
@@ -991,6 +1001,18 @@ std::optional<Options> parse_args(int argc, char **argv) {
     // The features alone: no file.
     if (o.command != "outline" || !o.files.empty()) {
       std::cerr << "mariadb-lsp: --features goes with outline alone\n";
+      return std::nullopt;
+    }
+    return o;
+  }
+  if (!o.fold.empty()) {
+    // The migration alone: no SQL file, no --edits, no --source-dir.
+    if (o.command != "edit") {
+      std::cerr << "mariadb-lsp: --fold goes with edit\n";
+      return std::nullopt;
+    }
+    if (!o.edits.empty() || !o.files.empty() || !o.source_dir.empty() || !o.connection.empty()) {
+      std::cerr << "mariadb-lsp: edit --fold takes no --edits, file, --source-dir or --connection\n";
       return std::nullopt;
     }
     return o;
@@ -1136,6 +1158,27 @@ int run_canonical(const Options &o) {
     results.push_back(mdbls::canonical_key(request.catalog, item, cache, co));
   }
   std::cout << mdbls::canonical_json(results) << '\n';
+  return k_exit_ok;
+}
+
+// edit --fold: the migration folded; the answer or the error as JSON.
+int run_fold(const Options &o) {
+  std::string json;
+  if (!read_input(o.fold, &json)) {
+    std::cerr << "mariadb-lsp: cannot read " << o.fold << "\n";
+    return k_exit_usage;
+  }
+  auto parsed = mdbls::parse_fold_request(json);
+  if (auto *err = std::get_if<mdbls::Edit_error>(&parsed)) {
+    std::cout << mdbls::fold_error_json(*err) << '\n';
+    return k_exit_errors;
+  }
+  mdbls::Fold_options fo;
+  fo.sql_mode = o.index.sql_mode;
+  fo.version_id = o.index.version_id;
+  mdbls::Parser_cache cache;
+  std::cout << mdbls::fold_result_json(mdbls::fold_migration(std::get<mdbls::Fold_request>(parsed), cache, fo))
+            << '\n';
   return k_exit_ok;
 }
 
@@ -1366,6 +1409,7 @@ int main(int argc, char **argv) {
   if (o->command == "lsp") return run_lsp(*o);
   if (o->command == "connections") return run_connections(*o);
   if (o->command == "canonical") return run_canonical(*o);
+  if (!o->fold.empty()) return run_fold(*o);
   if (!o->connection.empty() && !read_connection(*o)) return k_exit_usage;
 
   std::unique_ptr<mdbls::Parser_pool> pool;
