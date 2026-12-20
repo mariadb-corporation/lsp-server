@@ -128,7 +128,14 @@ void tokenize(std::string_view s, unsigned long version_id, bool backslash_escap
       }
       i = close == std::string_view::npos ? s.size() : close + 2;
     } else if (c == '\'' || c == '"') {
-      out->push_back({Tok::string, read_quoted(s, &i, backslash_escapes)});
+      // Adjacent literals are one string, as the server reads them
+      // ('A,' 'B' is 'A,B'), whatever blanks and comments lie between.
+      std::string text = read_quoted(s, &i, backslash_escapes);
+      if (!out->empty() && out->back().kind == Tok::string) {
+        out->back().text += text;
+      } else {
+        out->push_back({Tok::string, std::move(text)});
+      }
     } else if (c == '`') {
       out->push_back({Tok::word, read_quoted(s, &i, false)});
     } else if (c == '@') {

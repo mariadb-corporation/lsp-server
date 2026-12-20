@@ -88,6 +88,43 @@ TEST(Sql_mode_tracker, versioned_comments_follow_the_release_id) {
   EXPECT_EQ("ANSI", t.mode());
 }
 
+TEST(Sql_mode_tracker, adjacent_string_literals_are_one_value) {
+  // Issue #85: the server joins adjacent literals into one string.
+  Sql_mode_tracker t("");
+  EXPECT_TRUE(t.observe("SET SQL_MODE='ANSI_QUOTES,' 'STRICT_TRANS_TABLES'"));
+  EXPECT_EQ("ANSI_QUOTES,STRICT_TRANS_TABLES", t.mode());
+  EXPECT_TRUE(t.known());
+  // Across lines, with comments between them, each unescaped, either quote.
+  Sql_mode_tracker u("");
+  EXPECT_TRUE(u.observe("SET sql_mode = 'NO_ZERO_DATE,'\n  -- more\n  'NO_ZERO_IN_DATE,' /* and */ \"ANSI_QUOTES\""));
+  EXPECT_EQ("NO_ZERO_DATE,NO_ZERO_IN_DATE,ANSI_QUOTES", u.mode());
+  EXPECT_TRUE(u.observe("SET sql_mode = 'ANSI' 'I''M_NOT_A_MODE'"));
+  EXPECT_EQ("ANSII'M_NOT_A_MODE", u.mode());
+  // A literal next to anything else is still not followed.
+  EXPECT_TRUE(u.observe("SET sql_mode = 'ANSI,' @x"));
+  EXPECT_FALSE(u.known());
+}
+
+TEST(Sql_mode_tracker, msm_script_header) {
+  // What every MSM script writes: the old mode saved, the new one in
+  // literals over several lines, restored at the end.
+  Sql_mode_tracker t("STRICT_TRANS_TABLES");
+  EXPECT_TRUE(t.observe(
+      "SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,'\n"
+      "    'NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,'\n"
+      "    'NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'"));
+  EXPECT_EQ("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,"
+            "NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION",
+            t.mode());
+  EXPECT_TRUE(t.known());
+  EXPECT_TRUE(t.observe("SET SQL_MODE=@OLD_SQL_MODE"));
+  EXPECT_EQ("STRICT_TRANS_TABLES", t.mode());
+  EXPECT_TRUE(t.known());
+  // Saved into a variable from literals too.
+  EXPECT_TRUE(t.observe("SET @m = 'ANSI,' 'NO_BACKSLASH_ESCAPES', sql_mode = @m"));
+  EXPECT_EQ("ANSI,NO_BACKSLASH_ESCAPES", t.mode());
+}
+
 TEST(Sql_mode_tracker, unknown_values) {
   Sql_mode_tracker t("ANSI_QUOTES");
   EXPECT_TRUE(t.observe("SET sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')"));
