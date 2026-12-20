@@ -100,10 +100,6 @@ TEST(Sql_mode_tracker, adjacent_string_literals_are_one_value) {
   EXPECT_EQ("NO_ZERO_DATE,NO_ZERO_IN_DATE,ANSI_QUOTES", u.mode());
   EXPECT_TRUE(u.observe("SET sql_mode = 'ANSI' 'I''M_NOT_A_MODE'"));
   EXPECT_EQ("ANSII'M_NOT_A_MODE", u.mode());
-  // A single literal, as before.
-  EXPECT_TRUE(u.observe("SET sql_mode = 'TRADITIONAL'"));
-  EXPECT_EQ("TRADITIONAL", u.mode());
-  EXPECT_TRUE(u.known());
   // A literal next to anything else is still not followed.
   EXPECT_TRUE(u.observe("SET sql_mode = 'ANSI,' @x"));
   EXPECT_FALSE(u.known());

@@ -60,10 +60,10 @@ uint32_t sql_mode_bits(std::string_view list);
 // including several assignments in one SET and SET statements wrapped in
 // versioned comments (/*!40101 SET SQL_MODE=@OLD_SQL_MODE */), which is how
 // mysqldump writes them.  '<list>' may be adjacent literals, which the
-// server joins ('A,' 'B' is 'A,B'), on several lines with comments between,
-// as MSM script headers write them.  Any other value expression (CONCAT(), REPLACE(), a
-// variable not seen before) makes the mode unknown until the next plain
-// assignment; the previous text is kept.
+// server joins ('A,' 'B' is 'A,B'), as MSM script headers write it.  Any
+// other value expression (CONCAT(), REPLACE(), a variable not seen before)
+// makes the mode unknown until the next plain assignment; the previous text
+// is kept.
 // Whether `statement` contains "sql_mode" in any case: only such statements
 // can change the session mode.
 bool mentions_sql_mode(std::string_view statement);

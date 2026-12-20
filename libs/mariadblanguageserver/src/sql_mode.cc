@@ -128,7 +128,14 @@ void tokenize(std::string_view s, unsigned long version_id, bool backslash_escap
       }
       i = close == std::string_view::npos ? s.size() : close + 2;
     } else if (c == '\'' || c == '"') {
-      out->push_back({Tok::string, read_quoted(s, &i, backslash_escapes)});
+      // Adjacent literals are one string, as the server reads them
+      // ('A,' 'B' is 'A,B'), whatever blanks and comments lie between.
+      std::string text = read_quoted(s, &i, backslash_escapes);
+      if (!out->empty() && out->back().kind == Tok::string) {
+        out->back().text += text;
+      } else {
+        out->push_back({Tok::string, std::move(text)});
+      }
     } else if (c == '`') {
       out->push_back({Tok::word, read_quoted(s, &i, false)});
     } else if (c == '@') {
@@ -166,20 +173,6 @@ bool is_session_sql_mode(const Token &t) {
   if (t.kind != Tok::sys_var) return false;
   return iequals(t.text, "sql_mode") || iequals(t.text, "session.sql_mode") ||
          iequals(t.text, "local.sql_mode");
-}
-
-// The string tokens t[v, end) as the server reads them: adjacent string
-// literals are one string ('A,' 'B' is 'A,B'), each unescaped by
-// tokenize(), with the blanks and comments between them skipped there.
-// nullopt when the value is anything else.
-std::optional<std::string> string_value(const std::vector<Token> &t, size_t v, size_t end) {
-  if (v >= end) return std::nullopt;
-  std::string out;
-  for (size_t k = v; k < end; ++k) {
-    if (t[k].kind != Tok::string) return std::nullopt;
-    out += t[k].text;
-  }
-  return out;
 }
 
 }  // namespace
@@ -283,10 +276,9 @@ bool Sql_mode_tracker::observe(std::string_view statement) {
       const bool session_target =
           !global && ((target.kind == Tok::word && iequals(target.text, "sql_mode")) ||
                       is_session_sql_mode(target));
-      const auto text = string_value(t, v, end);
       if (session_target) {
-        if (text) {
-          set(normalize_sql_mode(*text), true);
+        if (nvalue == 1 && t[v].kind == Tok::string) {
+          set(normalize_sql_mode(t[v].text), true);
         } else if (nvalue == 1 && t[v].kind == Tok::word && iequals(t[v].text, "DEFAULT")) {
           set(m_initial, true);
         } else if (nvalue == 1 && t[v].kind == Tok::word &&
@@ -308,8 +300,8 @@ bool Sql_mode_tracker::observe(std::string_view statement) {
         const std::string key = upper(target.text);
         if (nvalue == 1 && is_session_sql_mode(t[v]) && m_known) {
           m_saved[key] = m_mode;
-        } else if (text) {
-          m_saved[key] = normalize_sql_mode(*text);
+        } else if (nvalue == 1 && t[v].kind == Tok::string) {
+          m_saved[key] = normalize_sql_mode(t[v].text);
         } else {
           m_saved.erase(key);
         }
