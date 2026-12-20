@@ -168,6 +168,20 @@ bool is_session_sql_mode(const Token &t) {
          iequals(t.text, "local.sql_mode");
 }
 
+// The string tokens t[v, end) as the server reads them: adjacent string
+// literals are one string ('A,' 'B' is 'A,B'), each unescaped by
+// tokenize(), with the blanks and comments between them skipped there.
+// nullopt when the value is anything else.
+std::optional<std::string> string_value(const std::vector<Token> &t, size_t v, size_t end) {
+  if (v >= end) return std::nullopt;
+  std::string out;
+  for (size_t k = v; k < end; ++k) {
+    if (t[k].kind != Tok::string) return std::nullopt;
+    out += t[k].text;
+  }
+  return out;
+}
+
 }  // namespace
 
 std::string normalize_sql_mode(std::string_view list) {
@@ -269,9 +283,10 @@ bool Sql_mode_tracker::observe(std::string_view statement) {
       const bool session_target =
           !global && ((target.kind == Tok::word && iequals(target.text, "sql_mode")) ||
                       is_session_sql_mode(target));
+      const auto text = string_value(t, v, end);
       if (session_target) {
-        if (nvalue == 1 && t[v].kind == Tok::string) {
-          set(normalize_sql_mode(t[v].text), true);
+        if (text) {
+          set(normalize_sql_mode(*text), true);
         } else if (nvalue == 1 && t[v].kind == Tok::word && iequals(t[v].text, "DEFAULT")) {
           set(m_initial, true);
         } else if (nvalue == 1 && t[v].kind == Tok::word &&
@@ -293,8 +308,8 @@ bool Sql_mode_tracker::observe(std::string_view statement) {
         const std::string key = upper(target.text);
         if (nvalue == 1 && is_session_sql_mode(t[v]) && m_known) {
           m_saved[key] = m_mode;
-        } else if (nvalue == 1 && t[v].kind == Tok::string) {
-          m_saved[key] = normalize_sql_mode(t[v].text);
+        } else if (text) {
+          m_saved[key] = normalize_sql_mode(*text);
         } else {
           m_saved.erase(key);
         }

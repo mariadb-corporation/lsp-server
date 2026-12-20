@@ -385,6 +385,40 @@ class Features(Lsp_test):
             self.assertEqual(e.code, -32800)
 
 
+class Split_sql_mode(unittest.TestCase):
+    """SET sql_mode written as adjacent string literals, as every MSM script
+    header writes it (issue #85): split follows it, and check and outline
+    read the statements after it in that mode."""
+
+    HEADER = ("SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ANSI_QUOTES,STRICT_TRANS_TABLES,'\n"
+              "    -- the rest\n"
+              "    'NO_ZERO_IN_DATE,NO_ZERO_DATE';\n")
+
+    def cli(self, *args, stdin):
+        return subprocess.run([BINARY, *args, "-"], input=stdin.encode(), capture_output=True, timeout=60)
+
+    def test_split_follows_the_joined_literals(self):
+        r = self.cli("split", "--format", "json",
+                     stdin="SET SQL_MODE='ANSI_QUOTES,' 'STRICT_TRANS_TABLES';\nSELECT 1;\n")
+        after = json.loads(r.stdout)["statements"][1]
+        self.assertEqual(after["sql_mode"], "ANSI_QUOTES,STRICT_TRANS_TABLES")
+        self.assertIs(after["sql_mode_known"], True)
+
+    def test_the_msm_header_and_its_restore(self):
+        script = self.HEADER + 'CREATE TABLE "note" (id INT);\nSET SQL_MODE=@OLD_SQL_MODE;\nSELECT 1;\n'
+        r = self.cli("split", "--format", "json", "--sql-mode", "STRICT_TRANS_TABLES", stdin=script)
+        modes = [(st["sql_mode"], st["sql_mode_known"]) for st in json.loads(r.stdout)["statements"]]
+        self.assertEqual(modes, [
+            ("STRICT_TRANS_TABLES", True),
+            ("ANSI_QUOTES,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE", True),
+            ("ANSI_QUOTES,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE", True),
+            ("STRICT_TRANS_TABLES", True)])
+        # "note" is a table name only under ANSI_QUOTES.
+        self.assertEqual(self.cli("check", stdin=script).returncode, 0)
+        outline = json.loads(self.cli("outline", stdin=script).stdout)
+        self.assertEqual([t["name"] for sc in outline["schemas"] for t in sc["tables"]], ["note"])
+
+
 class Large_file(Lsp_test):
     """A large dump: tokens for a range come before the full check is done,
     and an edit in the middle gets its diagnostics quickly."""
