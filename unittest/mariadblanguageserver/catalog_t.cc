@@ -1202,6 +1202,38 @@ TEST(Catalog, rest_cache) {
   EXPECT_NE(std::string::npos, json.find("\"cache_ttl\":0.5,")) << json;
 }
 
+// rest_duality_view: the spellings of a JSON-Relational Duality View.
+// RELATIONAL and DUALITY stay names.
+TEST(Catalog, rest_duality_view) {
+  const auto o = outline_of(
+      "CREATE REST SERVICE /svc;\n"
+      "USE REST SERVICE /svc;\n"
+      "CREATE REST SCHEMA /s FROM relational;\n"
+      "CREATE REST VIEW /a AS a;\n"
+      "CREATE REST DUALITY VIEW /b AS b;\n"
+      "CREATE REST JSON DUALITY VIEW /c AS c;\n"
+      "CREATE OR REPLACE REST JSON RELATIONAL DUALITY VIEW /d AS d;\n"
+      "CREATE REST VIEW /duality AS relational.duality CLASS duality { relational: duality, mapping: mapping };\n"
+      "CREATE REST PROCEDURE /p AS relational.p PARAMETERS duality { a: a @IN };\n");
+  EXPECT_TRUE(o.notes.empty());
+  const auto &schema = o.catalog.rest_services().at(0).schemas.at(0);
+  const auto &objs = schema.objects;
+  ASSERT_EQ(6u, objs.size());
+  EXPECT_EQ("/d", objs[3].path);
+  EXPECT_EQ("/duality", objs[4].path);
+  EXPECT_EQ("relational", objs[4].object_schema);
+  EXPECT_EQ("duality", objs[4].object_name);
+  ASSERT_TRUE(objs[4].fields);
+  EXPECT_EQ("duality", objs[4].fields->at(0).column.value_or(""));
+
+  for (const char *words : {"DATA MAPPING", "JSON", "RELATIONAL DUALITY"}) {
+    const auto refused = outline_of(
+        "CREATE REST SERVICE /svc;\nCREATE REST SCHEMA /s ON SERVICE /svc FROM s;\nCREATE REST " +
+        std::string(words) + " VIEW /v ON SERVICE /svc SCHEMA /s AS v;\n");
+    EXPECT_TRUE(refused.catalog.rest_services().at(0).schemas.at(0).objects.empty()) << words;
+  }
+}
+
 // rest_settings: a service's settings; CREATE OR REPLACE writes them anew,
 // ALTER changes what it writes, MERGE OPTIONS merges in an ALTER only; a
 // service is the same however its developers are written.

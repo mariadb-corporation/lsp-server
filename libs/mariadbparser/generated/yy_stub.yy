@@ -1249,7 +1249,8 @@
 %token  ITEMS_SYM  /* REST SQL keyword */
 %token  ITEM_SYM  /* REST SQL keyword */
 %token  MANAGEMENT_SYM  /* REST SQL keyword */
-%token  MAPPING_SYM  /* REST SQL keyword */
+%token  RELATIONAL_SYM  /* REST SQL keyword */
+%token  DUALITY_SYM  /* REST SQL keyword */
 %token  MARIADB_SYM  /* REST SQL keyword */
 %token  MEDIA_SYM  /* REST SQL keyword */
 %token  METADATA_SYM  /* REST SQL keyword */
@@ -17492,7 +17493,8 @@ keyword_sp_var_and_label:
         | ITEMS_SYM { MDBP_R(5882); }
         | ITEM_SYM { MDBP_R(5883); }
         | MANAGEMENT_SYM { MDBP_R(5884); }
-        | MAPPING_SYM { MDBP_R(5885); }
+        | RELATIONAL_SYM { MDBP_R(5885); }
+        | DUALITY_SYM { MDBP_R(5953); }
         | MARIADB_SYM { MDBP_R(5886); }
         | MEDIA_SYM { MDBP_R(5887); }
         | METADATA_SYM { MDBP_R(5888); }
@@ -21602,15 +21604,15 @@ mrs_create_rest_view_statement:
         ;
 
 mrs_create_rest_view_prefix:
-          CREATE OR_SYM REPLACE REST_SYM mrs_opt_data_mapping VIEW_SYM { MDBP_R(4054); }
-        | CREATE REST_SYM mrs_opt_data_mapping VIEW_SYM mrs_opt_if_not_exists { MDBP_R(4055); }
+          CREATE OR_SYM REPLACE REST_SYM mrs_opt_duality VIEW_SYM { MDBP_R(4054); }
+        | CREATE REST_SYM mrs_opt_duality VIEW_SYM mrs_opt_if_not_exists { MDBP_R(4055); }
         ;
 
-mrs_opt_data_mapping:
+mrs_opt_duality:
           /* empty */ { MDBP_R(4056); }
-        | DATA_SYM { MDBP_R(4057); }
-        | MAPPING_SYM { MDBP_R(4058); }
-        | DATA_SYM MAPPING_SYM { MDBP_R(4059); }
+        | DUALITY_SYM { MDBP_R(4057); }
+        | JSON_SYM DUALITY_SYM { MDBP_R(4058); }
+        | JSON_SYM RELATIONAL_SYM DUALITY_SYM { MDBP_R(4059); }
         ;
 
 mrs_opt_class:
@@ -21872,7 +21874,7 @@ mrs_opt_from_schema_name:
         ;
 
 mrs_alter_rest_view_statement:
-          ALTER REST_SYM mrs_opt_data_mapping VIEW_SYM mrs_view_request_path mrs_opt_on_service_schema_selector mrs_opt_new_request_path mrs_opt_alter_view_class mrs_rest_object_options { MDBP_R(4171); }
+          ALTER REST_SYM mrs_opt_duality VIEW_SYM mrs_view_request_path mrs_opt_on_service_schema_selector mrs_opt_new_request_path mrs_opt_alter_view_class mrs_rest_object_options { MDBP_R(4171); }
         ;
 
 mrs_opt_alter_view_class:
@@ -21923,7 +21925,7 @@ mrs_opt_for_database:
         ;
 
 mrs_drop_rest_view_statement:
-          DROP REST_SYM mrs_opt_data_mapping VIEW_SYM mrs_opt_if_exists mrs_view_request_path mrs_opt_from_service_schema_selector { MDBP_R(4184); }
+          DROP REST_SYM mrs_opt_duality VIEW_SYM mrs_opt_if_exists mrs_view_request_path mrs_opt_from_service_schema_selector { MDBP_R(4184); }
         ;
 
 mrs_drop_rest_procedure_statement:
@@ -22045,7 +22047,7 @@ mrs_show_rest_schemas_statement:
         ;
 
 mrs_show_rest_views_statement:
-          REST_SYM mrs_opt_data_mapping VIEWS_SYM mrs_opt_on_from_service_schema_selector mrs_opt_output_format { MDBP_R(4225); }
+          REST_SYM mrs_opt_duality VIEWS_SYM mrs_opt_on_from_service_schema_selector mrs_opt_output_format { MDBP_R(4225); }
         ;
 
 mrs_show_rest_procedures_statement:
@@ -22133,7 +22135,7 @@ mrs_show_create_rest_schema_statement:
         ;
 
 mrs_show_create_rest_view_statement:
-          CREATE REST_SYM mrs_opt_data_mapping VIEW_SYM mrs_view_request_path mrs_opt_on_from_service_schema_selector mrs_opt_output_format { MDBP_R(4256); }
+          CREATE REST_SYM mrs_opt_duality VIEW_SYM mrs_view_request_path mrs_opt_on_from_service_schema_selector mrs_opt_output_format { MDBP_R(4256); }
         ;
 
 mrs_show_create_rest_procedure_statement:
@@ -22440,7 +22442,6 @@ mrs_graphql_allowed_keyword:
         | CLASS_SYM { MDBP_R(4434); }
         | DEVELOPMENT_SYM { MDBP_R(4435); }
         | SCRIPTS_SYM { MDBP_R(4436); }
-        | MAPPING_SYM { MDBP_R(4437); }
         | TYPESCRIPT_SYM { MDBP_R(4438); }
         | ROLES_SYM { MDBP_R(4439); }
         | EXTENDS_SYM { MDBP_R(4440); }
@@ -23105,6 +23106,8 @@ mrs_identifier:
         | YEAR_MONTH_SYM { MDBP_R(5084); }
         | YEAR_SYM { MDBP_R(5085); }
         | ZEROFILL { MDBP_R(5086); }
+        | RELATIONAL_SYM { MDBP_R(4437); }
+        | DUALITY_SYM { MDBP_R(5954); }
         ;
 
 mrs_qualified_identifier:
@@ -23468,7 +23471,8 @@ mrs_path_segment:
         | LOOP_SYM { MDBP_R(5432); }
         | LOW_PRIORITY { MDBP_R(5433); }
         | MANAGEMENT_SYM { MDBP_R(5434); }
-        | MAPPING_SYM { MDBP_R(5435); }
+        | RELATIONAL_SYM { MDBP_R(5435); }
+        | DUALITY_SYM { MDBP_R(5955); }
         | MARIADB_SYM { MDBP_R(5436); }
         | MASTER_CONNECT_RETRY_SYM { MDBP_R(5437); }
         | MASTER_DELAY_SYM { MDBP_R(5438); }

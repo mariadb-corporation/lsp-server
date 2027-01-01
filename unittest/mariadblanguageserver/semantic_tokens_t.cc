@@ -91,8 +91,8 @@ TEST(Semantic_tokens, rest_annotations_are_keywords) {
   std::vector<Seen> got;
   for (const auto &t : tokens("CREATE OR REPLACE REST VIEW /a ON SERVICE /s SCHEMA /d AS d.t "
                               "@INSERT @UPDATE { id: id @SORTABLE, n: n@NOCHECK };\n"
-                              "CREATE REST DATA MAPPING VIEW /b ON SERVICE /s SCHEMA /d AS d.u "
-                              "@DELETE;\nSELECT @v;\nUPDATE rest SET a = @w;")) {
+                              "CREATE REST JSON RELATIONAL DUALITY VIEW /b ON SERVICE /s "
+                              "SCHEMA /d AS d.u @DELETE;\nSELECT @v;\nUPDATE rest SET a = @w;")) {
     if (t.text.find('@') != std::string::npos) got.push_back(t);
   }
   const std::vector<Seen> want = {

@@ -86,7 +86,7 @@ end of the file), and appended the new keywords to `generated/keywords.h` (lines
 
 - 199 rules, `mrs_statement` added to `verb_clause`, the 27 REST `SHOW` statements added
   to `show_param` (without their `SHOW`).
-- 61 new keywords, all non-reserved: 59 in `keyword_sp_var_and_label`, `CLONE` and
+- 62 new keywords, all non-reserved: 60 in `keyword_sp_var_and_label`, `CLONE` and
   `CONFIGURE` in `keyword_verb_clause`. Words such as `rest`, `service`, `content` or
   `app` stay valid table, column, schema, role and label names, also right after `USE`,
   `GRANT` and `REVOKE`.
@@ -176,3 +176,8 @@ Each entry: file, what was changed, why, and the upstream commit it tracks.
   `CACHE` and `NOCACHE` are the server's own. The range of the seconds is not checked. As in
   the shell's grammar, the clause parses for routines too; the shell refuses it when it runs
   the statement.
+- `generated/yy_stub.yy` and `generated/keywords.h`, `mrs_opt_duality`: the optional words
+  of a JSON-Relational Duality View, `REST [[JSON [RELATIONAL]] DUALITY] VIEW` in place of
+  `REST [DATA] [MAPPING] VIEW`, taken ahead of the shell pin (`parser.yy` rule
+  `opt_duality`). `RELATIONAL` and `DUALITY` are new non-reserved keywords; `MAPPING` is no
+  longer one.

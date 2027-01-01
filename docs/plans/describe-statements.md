@@ -97,7 +97,7 @@ broken SQL is to be refused, not routed.
 - **SQL:** `table`, `sequence`, `view`, `procedure`, `function` (stored or `SONAME`), `trigger`,
   `event`, `index`, `schema` (both `DATABASE` and `SCHEMA`).
 - **REST:** `rest_service`, `rest_schema` (also `REST DATABASE`), `rest_view` (with or without
-  `DATA MAPPING`), `rest_procedure`, `rest_function`, `rest_content_set`, `rest_content_file`,
+  `JSON RELATIONAL DUALITY`), `rest_procedure`, `rest_function`, `rest_content_set`, `rest_content_file`,
   `rest_auth_app`, `rest_user`, `rest_role`.
 - **`other`:** everything else: users, roles, servers, packages, `GRANT`, `SHOW`,
   `CONFIGURE REST METADATA`, DML.
