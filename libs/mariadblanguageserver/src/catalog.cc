@@ -2095,8 +2095,11 @@ void Catalog_fold::rest_settings(Rest_settings &s, uint32_t list, Options_write 
     } else if (is == s_.mrs_authentication_required) {
       s.requires_auth = find(item, s_.NOT_SYM) == npos;
     } else if (is == s_.mrs_items_per_page) {
-      const std::string num = text(find(item, s_.mrs_int_number));
-      s.items_per_page = std::strtoull(num.c_str(), nullptr, 10);
+      if (const uint32_t num = find(item, s_.mrs_int_number); num != npos) {
+        s.items_per_page = std::strtoull(text(num).c_str(), nullptr, 10);
+      } else {
+        s.items_per_page.reset();  // DEFAULT
+      }
     } else if (is == s_.mrs_json_options) {
       options = item;  // the last one counts, as in the shell
     } else if (is == s_.mrs_comments) {
@@ -2105,6 +2108,9 @@ void Catalog_fold::rest_settings(Rest_settings &s, uint32_t list, Options_write 
       s.metadata = rest_json(child(item, s_.mrs_json_value));
     } else if (is == s_.mrs_rest_view_format) {
       s.format = upper(text(t_.children(item).back()));
+    } else if (is == s_.mrs_rest_view_cache) {
+      const uint32_t num = child(item, s_.mrs_json_number);  // else OFF
+      s.cache_ttl = num != npos ? json_number(text(num)) : "0";
     } else if (is == s_.MEDIA_SYM && ch.size() >= 4) {
       if (t_.node(ch[3]).symbol == s_.TEXT_STRING) {
         s.media_type = rest_string(ch[3]);

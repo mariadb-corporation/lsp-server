@@ -1255,6 +1255,7 @@
 %token  METADATA_SYM  /* REST SQL keyword */
 %token  MRS_SYM  /* REST SQL keyword */
 %token  NEW_SYM  /* REST SQL keyword */
+%token  OFF_SYM  /* REST SQL keyword */
 %token  PARAMETERS_SYM  /* REST SQL keyword */
 %token  PER_SYM  /* REST SQL keyword */
 %token  PRIVATE_SYM  /* REST SQL keyword */
@@ -17498,6 +17499,7 @@ keyword_sp_var_and_label:
         | METADATA_SYM { MDBP_R(5888); }
         | MRS_SYM { MDBP_R(5889); }
         | NEW_SYM { MDBP_R(5890); }
+        | OFF_SYM { MDBP_R(5949); }
         | PARAMETERS_SYM { MDBP_R(5891); }
         | PER_SYM { MDBP_R(5892); }
         | PRIVATE_SYM { MDBP_R(5893); }
@@ -21436,6 +21438,7 @@ mrs_authentication_required:
 
 mrs_items_per_page:
           ITEMS_SYM PER_SYM PAGE_SYM mrs_int_number { MDBP_R(3978); }
+        | ITEMS_SYM PER_SYM PAGE_SYM DEFAULT { MDBP_R(5950); }
         ;
 
 mrs_service_schema_selector:
@@ -21629,6 +21632,12 @@ mrs_rest_object_options:
         | mrs_rest_object_options MEDIA_SYM TYPE_SYM AUTODETECT_SYM { MDBP_R(4070); }
         | mrs_rest_object_options mrs_rest_view_format { MDBP_R(4071); }
         | mrs_rest_object_options AUTHENTICATION_SYM PROCEDURE_SYM mrs_qualified_identifier { MDBP_R(4072); }
+        | mrs_rest_object_options mrs_rest_view_cache { MDBP_R(5951); }
+        ;
+
+mrs_rest_view_cache:
+          CACHE_SYM mrs_json_number { MDBP_R(5952); }
+        | CACHE_SYM OFF_SYM { MDBP_R(5953); }
         ;
 
 mrs_rest_view_format:
@@ -22803,6 +22812,7 @@ mrs_identifier:
         | NEXTVAL_SYM { MDBP_R(4789); }
         | NEXT_SYM { MDBP_R(4790); }
         | NOCACHE_SYM { MDBP_R(4791); }
+        | OFF_SYM { MDBP_R(5954); }
         | NOCOPY_SYM { MDBP_R(4792); }
         | NOCYCLE_SYM { MDBP_R(4793); }
         | NODEGROUP_SYM { MDBP_R(4794); }
@@ -23536,6 +23546,7 @@ mrs_path_segment:
         | NEXTVAL_SYM { MDBP_R(5507); }
         | NEXT_SYM { MDBP_R(5508); }
         | NOCACHE_SYM { MDBP_R(5509); }
+        | OFF_SYM { MDBP_R(5955); }
         | NOCOPY_SYM { MDBP_R(5510); }
         | NOCYCLE_SYM { MDBP_R(5511); }
         | NODEGROUP_SYM { MDBP_R(5512); }

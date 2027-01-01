@@ -406,7 +406,7 @@ struct Rest_settings {
   std::optional<bool> published;                    // PUBLISHED, UNPUBLISHED
   std::optional<std::string> protocol;              // HTTP, HTTPS
   std::optional<bool> requires_auth;                // AUTHENTICATION [NOT] REQUIRED
-  std::optional<uint64_t> items_per_page;
+  std::optional<uint64_t> items_per_page;           // ITEMS PER PAGE; DEFAULT is null
   std::optional<std::string> comment;
   std::optional<std::string> auth_path;             // AUTHENTICATION PATH ...; DEFAULT is null
   std::optional<std::string> auth_redirection;
@@ -416,6 +416,7 @@ struct Rest_settings {
   bool media_type_autodetect = false;
   std::optional<std::string> format;                // FEED, ITEM, MEDIA
   std::optional<std::string> auth_procedure;        // unquoted, schema.name
+  std::optional<std::string> cache_ttl;             // CACHE, seconds as JSON text; OFF is 0
   std::optional<std::string> options;               // OPTIONS, as JSON text
   // `options` is a JSON merge patch to options the file does not know: an
   // ALTER ... MERGE OPTIONS of a service or schema the file only names.  A
