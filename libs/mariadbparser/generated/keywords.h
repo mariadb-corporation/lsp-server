@@ -794,7 +794,6 @@ SYMBOL symbols[] = {
   { "METADATA",		SYM(METADATA_SYM)},  /* REST SQL */
   { "MRS",		SYM(MRS_SYM)},  /* REST SQL */
   { "NEW",		SYM(NEW_SYM)},  /* REST SQL */
-  { "OFF",		SYM(OFF_SYM)},  /* REST SQL */
   { "PARAMETERS",		SYM(PARAMETERS_SYM)},  /* REST SQL */
   { "PER",		SYM(PER_SYM)},  /* REST SQL */
   { "PRIVATE",		SYM(PRIVATE_SYM)},  /* REST SQL */

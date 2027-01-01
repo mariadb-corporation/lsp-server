@@ -416,7 +416,7 @@ struct Rest_settings {
   bool media_type_autodetect = false;
   std::optional<std::string> format;                // FEED, ITEM, MEDIA
   std::optional<std::string> auth_procedure;        // unquoted, schema.name
-  std::optional<std::string> cache_ttl;             // CACHE, seconds as JSON text; OFF is 0
+  std::optional<std::string> cache_ttl;             // CACHE, seconds as JSON text; NOCACHE is 0
   std::optional<std::string> options;               // OPTIONS, as JSON text
   // `options` is a JSON merge patch to options the file does not know: an
   // ALTER ... MERGE OPTIONS of a service or schema the file only names.  A

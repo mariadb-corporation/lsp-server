@@ -1167,7 +1167,7 @@ TEST(Catalog, rest_routine_details) {
 }
 
 // rest_cache: a view's CACHE clause and ITEMS PER PAGE DEFAULT; the last one
-// written counts.  CACHE and OFF stay names.
+// written counts.  CACHE and NOCACHE stay names.
 TEST(Catalog, rest_cache) {
   const auto o = outline_of(
       "CREATE REST SERVICE /svc;\n"
@@ -1176,9 +1176,9 @@ TEST(Catalog, rest_cache) {
       "ALTER REST SCHEMA /s ITEMS PER PAGE DEFAULT;\n"
       "CREATE REST VIEW /a AS a CACHE 300 COMMENT 'x';\n"
       "CREATE REST VIEW /b AS b CACHE .5;\n"
-      "CREATE REST VIEW /c AS c CACHE 5 CACHE OFF;\n"
+      "CREATE REST VIEW /c AS c CACHE 5 NOCACHE;\n"
       "CREATE REST VIEW /d AS d ITEMS PER PAGE 5 ITEMS PER PAGE DEFAULT;\n"
-      "CREATE REST VIEW /off AS cache.off CLASS off { off: off, cache: cache } CACHE off;\n");
+      "CREATE REST VIEW /nocache AS cache.nocache CLASS nocache { nocache: nocache, cache: cache } nocache;\n");
   EXPECT_TRUE(o.notes.empty());
   const auto &schema = o.catalog.rest_services().at(0).schemas.at(0);
   EXPECT_FALSE(schema.settings.items_per_page);
@@ -1190,11 +1190,11 @@ TEST(Catalog, rest_cache) {
   EXPECT_EQ("0", objs[2].settings.cache_ttl.value_or(""));
   EXPECT_FALSE(objs[3].settings.cache_ttl);
   EXPECT_FALSE(objs[3].settings.items_per_page);
-  EXPECT_EQ("/off", objs[4].path);
+  EXPECT_EQ("/nocache", objs[4].path);
   EXPECT_EQ("cache", objs[4].object_schema);
-  EXPECT_EQ("off", objs[4].object_name);
+  EXPECT_EQ("nocache", objs[4].object_name);
   ASSERT_TRUE(objs[4].fields);
-  EXPECT_EQ("off", objs[4].fields->at(0).column.value_or(""));
+  EXPECT_EQ("nocache", objs[4].fields->at(0).column.value_or(""));
   EXPECT_EQ("0", objs[4].settings.cache_ttl.value_or(""));
 
   const std::string json = outline_json(o, "", Line_map(""));

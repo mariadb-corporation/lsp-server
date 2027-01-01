@@ -2109,7 +2109,7 @@ void Catalog_fold::rest_settings(Rest_settings &s, uint32_t list, Options_write 
     } else if (is == s_.mrs_rest_view_format) {
       s.format = upper(text(t_.children(item).back()));
     } else if (is == s_.mrs_rest_view_cache) {
-      const uint32_t num = child(item, s_.mrs_json_number);  // else OFF
+      const uint32_t num = child(item, s_.mrs_json_number);  // else NOCACHE
       s.cache_ttl = num != npos ? json_number(text(num)) : "0";
     } else if (is == s_.MEDIA_SYM && ch.size() >= 4) {
       if (t_.node(ch[3]).symbol == s_.TEXT_STRING) {

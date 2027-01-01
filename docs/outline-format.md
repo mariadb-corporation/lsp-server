@@ -23,7 +23,7 @@ Members added within format 1 are listed as features: `mariadb-lsp outline --fea
 | `rest_current_schema` | `USE REST SCHEMA` is followed, and the service and schema a REST statement does not name are resolved as MariaDB Shell does, with a note where the shell fails |
 | `rest_object_details` | a REST object's database object unquoted, data mapping, `PARAMETERS`/`RESULT` and options ([REST object details](#rest-object-details)); `CREATE REST VIEW`/`PROCEDURE`/`FUNCTION IF NOT EXISTS` keeps an object the file created |
 | `rest_settings` | the settings of REST services and schemas ([REST settings](#rest-settings)); `ALTER REST SCHEMA` is applied; services with developers are told apart as MariaDB Shell does |
-| `rest_cache` | `CACHE <seconds>`, `CACHE OFF` and `ITEMS PER PAGE DEFAULT` parse; `cache_ttl` on REST objects ([REST object details](#rest-object-details)) |
+| `rest_cache` | `CACHE <seconds>`, `NOCACHE` and `ITEMS PER PAGE DEFAULT` parse; `cache_ttl` on REST objects ([REST object details](#rest-object-details)) |
 | `rest_statements` | `statements` on REST services, schemas, objects and content sets: every statement about each ([REST statements](#rest-statements)) |
 | `sections` | `sections`: the MSM section banners of the file and of each file it includes, and a `duplicate-section` note on a repeated id ([Sections](#sections)) |
 
@@ -480,7 +480,7 @@ statement writes an option more than once, the last one counts.
 | `media_type_autodetect` | boolean | `MEDIA TYPE AUTODETECT` (then `media_type` is null) |
 | `format` | string \| null | `FORMAT FEED`, `ITEM` or `MEDIA` |
 | `auth_procedure` | string \| null | `AUTHENTICATION PROCEDURE`, `schema.name` or `name` |
-| `cache_ttl` | number \| null | `CACHE <seconds>`, possibly a fraction; 0 for `CACHE OFF`; null without the clause (MariaDB Shell then takes the time from the `OPTIONS` or the parents, else 1 second for a view). Only a view may have the clause: the shell refuses it for a routine, this parser does not |
+| `cache_ttl` | number \| null | `CACHE <seconds>`, possibly a fraction; 0 for `NOCACHE`; null without the clause (MariaDB Shell then takes the time from the `OPTIONS` or the parents, else 1 second for a view). Only a view may have the clause: the shell refuses it for a routine, this parser does not |
 | `options` | object \| null | `OPTIONS` / `MERGE OPTIONS`, as JSON |
 | `merge_options` | boolean | `options` is a JSON merge patch to options the file does not know (see [REST settings](#rest-settings)). Always false for objects: a `CREATE` stores `MERGE OPTIONS` as the whole options, as MariaDB Shell does, and `ALTER REST VIEW`/`PROCEDURE`/`FUNCTION` is not applied |
 | `metadata` | object \| null | `METADATA`, as JSON |
