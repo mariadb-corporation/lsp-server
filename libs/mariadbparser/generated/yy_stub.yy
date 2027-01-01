@@ -21436,6 +21436,7 @@ mrs_authentication_required:
 
 mrs_items_per_page:
           ITEMS_SYM PER_SYM PAGE_SYM mrs_int_number { MDBP_R(3978); }
+        | ITEMS_SYM PER_SYM PAGE_SYM DEFAULT { MDBP_R(5949); }
         ;
 
 mrs_service_schema_selector:
@@ -21629,6 +21630,12 @@ mrs_rest_object_options:
         | mrs_rest_object_options MEDIA_SYM TYPE_SYM AUTODETECT_SYM { MDBP_R(4070); }
         | mrs_rest_object_options mrs_rest_view_format { MDBP_R(4071); }
         | mrs_rest_object_options AUTHENTICATION_SYM PROCEDURE_SYM mrs_qualified_identifier { MDBP_R(4072); }
+        | mrs_rest_object_options mrs_rest_view_cache { MDBP_R(5950); }
+        ;
+
+mrs_rest_view_cache:
+          CACHE_SYM mrs_json_number { MDBP_R(5951); }
+        | NOCACHE_SYM { MDBP_R(5952); }
         ;
 
 mrs_rest_view_format:

@@ -851,6 +851,7 @@ class Json_outline {
     boolean("media_type_autodetect", s.media_type_autodetect);
     opt_str("format", s.format);
     opt_str("auth_procedure", s.auth_procedure);
+    raw_json("cache_ttl", s.cache_ttl);  // feature rest_cache
     json_settings(s);
     boolean("force", o.force);
   }
@@ -923,6 +924,7 @@ const std::vector<const char *> &outline_features() {
       "column_types",         // columns[].column_type, parameters[].column_type, returns_column_type
       "view_reads",           // views[].reads
       "rest_auth_app_links",  // rest.services[].auth_apps, ALTER REST SERVICE
+      "rest_cache",           // a REST object's cache_ttl, ITEMS PER PAGE DEFAULT
       "rest_current_schema",  // USE REST SCHEMA, the shell's current service and schema
       "rest_declared",        // rest.services[].declared, rest.services[].schemas[].declared
       "rest_drop_for_database",  // DROP REST SCHEMA ... FOR DATABASE db

@@ -169,3 +169,10 @@ Each entry: file, what was changed, why, and the upstream commit it tracks.
   shell commits between the pin and it are not applied: `a4352a553` (on `main`: the
   `CURRENT` keyword, `GRANT`/`REVOKE REST ... ON CURRENT SERVICE ...`) changed the grammar;
   `3537389b5` only `#include`s. When the pin moves past `815391122`, this entry goes.
+- `generated/yy_stub.yy` and `generated/keywords.h`, `mrs_rest_view_cache` and
+  `mrs_items_per_page`: the view clause `CACHE <seconds>` / `NOCACHE` and
+  `ITEMS PER PAGE DEFAULT`, taken ahead of the shell pin from mariadb-shell PRs #281 and #282
+  (`parser.yy` rules `rest_view_cache` and `items_per_page`). They add no keyword:
+  `CACHE` and `NOCACHE` are the server's own. The range of the seconds is not checked. As in
+  the shell's grammar, the clause parses for routines too; the shell refuses it when it runs
+  the statement.

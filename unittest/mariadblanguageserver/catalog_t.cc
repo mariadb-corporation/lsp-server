@@ -1162,8 +1162,44 @@ TEST(Catalog, rest_routine_details) {
   EXPECT_NE(std::string::npos,
             json.find("\"enabled\":\"DISABLED\",\"requires_auth\":null,\"items_per_page\":null,"
                       "\"comment\":null,\"media_type\":null,\"media_type_autodetect\":false,"
-                      "\"format\":null,\"auth_procedure\":null,\"options\":null,"
+                      "\"format\":null,\"auth_procedure\":null,\"cache_ttl\":null,\"options\":null,"
                       "\"merge_options\":false,\"metadata\":null,\"force\":true")) << json;
+}
+
+// rest_cache: a view's CACHE clause and ITEMS PER PAGE DEFAULT; the last one
+// written counts.  CACHE and NOCACHE stay names.
+TEST(Catalog, rest_cache) {
+  const auto o = outline_of(
+      "CREATE REST SERVICE /svc;\n"
+      "USE REST SERVICE /svc;\n"
+      "CREATE REST SCHEMA /s FROM sakila ITEMS PER PAGE 10;\n"
+      "ALTER REST SCHEMA /s ITEMS PER PAGE DEFAULT;\n"
+      "CREATE REST VIEW /a AS a CACHE 300 COMMENT 'x';\n"
+      "CREATE REST VIEW /b AS b CACHE .5;\n"
+      "CREATE REST VIEW /c AS c CACHE 5 NOCACHE;\n"
+      "CREATE REST VIEW /d AS d ITEMS PER PAGE 5 ITEMS PER PAGE DEFAULT;\n"
+      "CREATE REST VIEW /nocache AS cache.nocache CLASS nocache { nocache: nocache, cache: cache } nocache;\n");
+  EXPECT_TRUE(o.notes.empty());
+  const auto &schema = o.catalog.rest_services().at(0).schemas.at(0);
+  EXPECT_FALSE(schema.settings.items_per_page);
+  const auto &objs = schema.objects;
+  ASSERT_EQ(5u, objs.size());
+  EXPECT_EQ("300", objs[0].settings.cache_ttl.value_or(""));
+  EXPECT_EQ("x", objs[0].settings.comment.value_or(""));
+  EXPECT_EQ("0.5", objs[1].settings.cache_ttl.value_or(""));
+  EXPECT_EQ("0", objs[2].settings.cache_ttl.value_or(""));
+  EXPECT_FALSE(objs[3].settings.cache_ttl);
+  EXPECT_FALSE(objs[3].settings.items_per_page);
+  EXPECT_EQ("/nocache", objs[4].path);
+  EXPECT_EQ("cache", objs[4].object_schema);
+  EXPECT_EQ("nocache", objs[4].object_name);
+  ASSERT_TRUE(objs[4].fields);
+  EXPECT_EQ("nocache", objs[4].fields->at(0).column.value_or(""));
+  EXPECT_EQ("0", objs[4].settings.cache_ttl.value_or(""));
+
+  const std::string json = outline_json(o, "", Line_map(""));
+  EXPECT_NE(std::string::npos, json.find("\"cache_ttl\":300,")) << json;
+  EXPECT_NE(std::string::npos, json.find("\"cache_ttl\":0.5,")) << json;
 }
 
 // rest_settings: a service's settings; CREATE OR REPLACE writes them anew,
