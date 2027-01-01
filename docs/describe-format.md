@@ -84,7 +84,7 @@ Nothing is guessed from the words of a statement that does not parse.
   `trigger`, `event`, `index`, `schema` (written `DATABASE` or `SCHEMA`). A `USE` is
   `schema`.
 - **REST:** `rest_service`, `rest_schema` (also `REST DATABASE`), `rest_view` (with or without
-  `DATA MAPPING`), `rest_procedure`, `rest_function`, `rest_content_set`,
+  `JSON RELATIONAL DUALITY`), `rest_procedure`, `rest_function`, `rest_content_set`,
   `rest_content_file`, `rest_auth_app`, `rest_user`, `rest_role`. `USE REST SERVICE s` is
   `rest_service`; `USE REST [SERVICE s] SCHEMA p` is `rest_schema`.
 - **`other`:** everything else, such as users, roles, servers, packages, `GRANT`, `SHOW`,

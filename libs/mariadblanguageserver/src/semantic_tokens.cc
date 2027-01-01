@@ -125,7 +125,7 @@ Lexed lex(std::string_view sql, const Statement_mode &mode, Parser_cache &cache,
   return out;
 }
 
-// CREATE [OR REPLACE] REST [DATA] [MAPPING] VIEW|PROCEDURE|FUNCTION and
+// CREATE [OR REPLACE] REST [[JSON [RELATIONAL]] DUALITY] VIEW|PROCEDURE|FUNCTION and
 // ALTER REST ...: the statements whose @INSERT, @SORTABLE and the like are
 // annotations (mrs_annotation in the grammar), not user variables.
 bool has_rest_annotations(const Lexed &lexed) {
@@ -143,8 +143,9 @@ bool has_rest_annotations(const Lexed &lexed) {
   }
   if (!at("REST_SYM")) return false;
   ++k;
-  if (at("DATA_SYM")) ++k;
-  if (at("MAPPING_SYM")) ++k;
+  if (at("JSON_SYM")) ++k;
+  if (at("RELATIONAL_SYM")) ++k;
+  if (at("DUALITY_SYM")) ++k;
   return at("VIEW_SYM") || at("PROCEDURE_SYM") || at("FUNCTION_SYM");
 }
 

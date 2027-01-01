@@ -103,7 +103,8 @@ VERB_KEYWORDS = {"CLONE", "CONFIGURE"}
 
 # The shell's identifier_keyword: keywords it allows as identifiers.
 IDENTIFIER_KEYWORDS = ("FILES_SYMBOL", "VENDORS_SYMBOL", "COLUMNS_SYMBOL",
-                       "DAEMON_SYMBOL", "DAEMONS_SYMBOL")
+                       "DAEMON_SYMBOL", "DAEMONS_SYMBOL",
+                       "RELATIONAL_SYMBOL", "DUALITY_SYMBOL")
 
 
 def strip_actions_and_comments(text):
