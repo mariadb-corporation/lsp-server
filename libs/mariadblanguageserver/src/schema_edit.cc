@@ -4399,6 +4399,7 @@ class Editor {
       return error(i, "self-check", "the definition of column `" + nc.name + "` cannot be changed");
     }
     m_in_primary = in_primary;
+    m_backslash_escapes = st.backslash_escapes;
     for (const auto &[x, fk] : fks) {
       if (fk.name.empty()) {
         note(i, "no-migration", fk.origin.source, fk.origin.statement.begin,
@@ -6591,12 +6592,15 @@ class Editor {
         const Table *t = l.table(e.table).second;
         const Column *c = t == nullptr ? nullptr : t->column(want.name);
         if (c == nullptr || c->name != want.name) return fail("table `" + e.table + "` has no column `" + want.name + "`");
-        if (!iequals(collapse(c->type), collapse(want.type))) return fail("column `" + want.name + "` has the type " + c->type);
+        const auto same = [&](std::string_view a, std::string_view b) {
+          return iequals(collapse(a, m_backslash_escapes), collapse(b, m_backslash_escapes));
+        };
+        if (!same(c->type, want.type)) return fail("column `" + want.name + "` has the type " + c->type);
         if (c->nullable != want.nullable && !(m_in_primary && !c->nullable)) {
           return fail("column `" + want.name + "` is " + (c->nullable ? "" : "not ") + "nullable");
         }
         if (c->default_value.has_value() != want.default_value.has_value() ||
-            (c->default_value && !iequals(collapse(*c->default_value), collapse(*want.default_value)))) {
+            (c->default_value && !same(*c->default_value, *want.default_value))) {
           return fail("column `" + want.name + "` has another default");
         }
         if (c->comment != want.comment) return fail("column `" + want.name + "` has another comment");
@@ -6846,6 +6850,7 @@ class Editor {
   size_t m_columns = 0;      // add_column, drop_column: the table's columns before
   size_t m_count = 0;        // add_/drop_index, add_/drop_foreign_key: the table's keys before; rename_schema: names renamed
   bool m_in_primary = false; // modify_column: the column is in the primary key
+  bool m_backslash_escapes = true;  // modify_column: how the statement reads strings
 };
 
 }  // namespace

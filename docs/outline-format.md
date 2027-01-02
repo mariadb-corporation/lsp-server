@@ -70,7 +70,8 @@ key, `match`, `using`, `order`, `algorithm`, `security`, `check_option`, `data_a
 `status`, `generated_storage`, `generated_row`) are upper-cased; `kind`, `charset` and
 `collation` values are lower-cased; the `body` of a routine, trigger or event is exactly as
 written (line breaks, comments and blanks kept); everything else is as written, with runs of
-blanks collapsed to one space. A `definer` is `user@host` with the quotes of both parts
+blanks collapsed to one space, except in strings and quoted names, which stay as written; a line
+comment (`-- `, `#`) keeps the line break that ends it. A `definer` is `user@host` with the quotes of both parts
 removed (`` `root`@`localhost` `` and `root@'localhost'` give `root@localhost`),
 `CURRENT_USER`, `CURRENT_ROLE`, or a role name; null when no `DEFINER` is written. Positions are LSP positions: a 0-based
 `line` and a 0-based `character` counted in UTF-16 code units.

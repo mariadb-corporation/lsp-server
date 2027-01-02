@@ -78,16 +78,50 @@ inline bool icontains(std::string_view hay, std::string_view needle) {
   return false;
 }
 
-// Runs of blanks become one space; leading and trailing blanks go.
-inline std::string collapse(std::string_view s) {
+// SQL with each run of blanks as one space, and none at either end. What is
+// quoted stays as written, since its blanks are part of the value or the name.
+// A line comment keeps the line break that ends it, or it would take in the
+// SQL after it.
+inline std::string collapse(std::string_view s, bool backslash_escapes = true) {
+  const auto blank = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
+  const auto at = [&](size_t i) { return i < s.size() ? s[i] : '\0'; };
   std::string out;
-  bool space = false;
-  for (const char c : s) {
-    if (std::isspace(static_cast<unsigned char>(c))) {
-      space = !out.empty();
+  char gap = '\0';  // what to write before the next character
+  bool in_comment = false;
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (blank(c)) {
+      if (gap == '\0' && !out.empty()) gap = ' ';
+      continue;
+    }
+    if (gap != '\0') out.push_back(gap);
+    gap = '\0';
+    if (in_comment) {
+      out.push_back(c);
+      if (c == '*' && at(i + 1) == '/') {
+        out.push_back(s[++i]);
+        in_comment = false;
+      }
+    } else if (c == '\'' || c == '"' || c == '`') {
+      // A doubled quote reads as the end of one string and the start of another.
+      size_t end = i + 1;
+      while (end < s.size() && s[end] != c) end += s[end] == '\\' && c != '`' && backslash_escapes ? 2 : 1;
+      end = std::min(end, s.size() - 1);
+      out.append(s.substr(i, end - i + 1));
+      i = end;
+    } else if (c == '#' || (c == '-' && at(i + 1) == '-' &&
+                            (i + 2 >= s.size() || static_cast<unsigned char>(s[i + 2]) <= ' '))) {
+      size_t end = std::min(s.find('\n', i), s.size());
+      const size_t next = end;
+      while (blank(s[end - 1])) --end;
+      out.append(s.substr(i, end - i));
+      if (next < s.size()) gap = '\n';
+      i = next - 1;
+    } else if (c == '/' && at(i + 1) == '*' && at(i + 2) != '!' && !(at(i + 2) == 'M' && at(i + 3) == '!')) {
+      out.append("/*");
+      ++i;
+      in_comment = true;
     } else {
-      if (space) out.push_back(' ');
-      space = false;
       out.push_back(c);
     }
   }

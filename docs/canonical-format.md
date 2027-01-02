@@ -116,7 +116,7 @@ SQL the server reads again.
   from the server's own builders (`scripts/gen_canonical_functions.py`,
   `canonical_functions.inc`): `INSTR(b, 'x')` and `locate('x', b)`, `LENGTH` and
   `octet_length`, `NVL` and `ifnull`, `CEIL` and `ceiling`. Keyword forms: `POSITION(a IN b)`
-  is `locate(a, b)`, `SUBSTRING(x FROM p FOR n)` is `substr(x, p, n)`, `TRIM(LEADING FROM x)`
+  is `locate(a, b)`, `ISNULL(x)` is `x IS NULL`, `SUBSTRING(x FROM p FOR n)` is `substr(x, p, n)`, `TRIM(LEADING FROM x)`
   is `ltrim(x)`, `ADDDATE`, `DATE_ADD`, `SUBDATE` and `DATE_SUB` are `x + INTERVAL ...` and
   `x - INTERVAL ...`, `MOD(a, b)` and `a % b` are `a MOD b`, `CONVERT(x, T)` is
   `CAST(x AS T)`, `BINARY x` is `CAST(x AS BINARY)`, `x->p` and `x->>p` are `json_extract`

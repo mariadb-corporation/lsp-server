@@ -1449,6 +1449,16 @@ TEST(Schema_edit, string_literals_follow_the_sql_mode) {
   EXPECT_NE(std::string::npos, text(n, "").find(R"(b INT COMMENT 'C:\dir ''x'')")) << text(n, "");
 }
 
+TEST(Schema_edit, modify_column_compares_strings_by_the_sql_mode) {
+  const auto parsed = parse_edit_request(request("", R"j({"op": "modify_column", "table": "t", "column": "a",
+      "new_column": {"name": "a", "type": "ENUM('a\\',   'b')", "default": "CONCAT('a\\',   'b')"}})j"));
+  ASSERT_TRUE(std::holds_alternative<Edit_request>(parsed));
+  Edit_options o;
+  o.index.sql_mode = "NO_BACKSLASH_ESCAPES";
+  const auto r = ok(apply_schema_edits("CREATE TABLE t (a INT, b INT);\n", std::get<Edit_request>(parsed), pool(), o));
+  EXPECT_NE(std::string::npos, text(r, "").find(R"(ENUM('a\',)")) << text(r, "");
+}
+
 TEST(Schema_edit, rename_routine_to_a_name_of_the_other_kind) {
   // MariaDB keeps procedures and functions apart: the name is free.
   const std::string script = "CREATE PROCEDURE p() SELECT 1;\nCREATE FUNCTION f() RETURNS INT RETURN 1;\nCALL p();\n";
