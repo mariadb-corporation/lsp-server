@@ -492,8 +492,10 @@ class Catalog_fold {
 
   // --- tree helpers
   std::string_view raw(uint32_t n) const { return t_.text(text_, n); }
-  std::string text(uint32_t n) const { return n == npos ? "" : collapse(raw(n)); }
-  std::string name_of(uint32_t n) const { return n == npos ? "" : unquote_identifier(collapse(raw(n))); }
+  bool backslash_escapes() const { return (mode_bits_ & k_no_backslash_escapes) == 0; }
+  std::string collapsed(std::string_view s) const { return collapse(s, backslash_escapes()); }
+  std::string text(uint32_t n) const { return n == npos ? "" : collapsed(raw(n)); }
+  std::string name_of(uint32_t n) const { return n == npos ? "" : unquote_identifier(collapsed(raw(n))); }
   Range range(uint32_t n) const { return n == npos ? stmt_ : Range{t_.begin(n), t_.end(n)}; }
   Origin origin(uint32_t name_node) const { return {stmt_, range(name_node), c_.m_source}; }
   Origin origin(Range statement, Range name) const { return {statement, name, c_.m_source}; }
@@ -518,7 +520,7 @@ class Catalog_fold {
   bool non_empty(uint32_t n) const { return n != npos && t_.node(n).token_count > 0; }
   // The text from offset `from` to the end of node `to`, blanks collapsed.
   std::string text_span(uint32_t from, uint32_t to) const {
-    return collapse(text_.substr(from, t_.end(to) - from));
+    return collapsed(text_.substr(from, t_.end(to) - from));
   }
   // A charset or collation name: unquoted, lower-cased.
   std::string charset_name(uint32_t n) const { return lower(unquote_any(text(n))); }
@@ -933,7 +935,7 @@ std::string Catalog_fold::text_without(uint32_t n, const std::vector<uint32_t> &
     at = r.end;
   }
   if (at < t_.end(n)) out.append(text_.substr(at, t_.end(n) - at));
-  return collapse(out);
+  return collapsed(out);
 }
 
 // DEFINER = ... of a CREATE/ALTER node holding `definer` or `definer_opt`:
@@ -2754,7 +2756,7 @@ std::optional<std::string> Catalog_fold::decode_string(uint32_t n) const {
     if (t_.children(c).size() != 1 || t_.node(nth(c, 0)).symbol != s_.TEXT_STRING) return std::nullopt;
     const std::string_view s = trim(raw(c));
     if (s.size() < 2 || (s.front() != '\'' && s.front() != '"') || s.back() != s.front()) return std::nullopt;
-    return string_literal_value(s, (mode_bits_ & k_no_backslash_escapes) == 0);
+    return string_literal_value(s, backslash_escapes());
   }
   if (t_.node(c).symbol != s_.hex_or_bin_String) return std::nullopt;
   const uint32_t tok = nth(c, 0);

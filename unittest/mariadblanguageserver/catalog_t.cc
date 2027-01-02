@@ -80,6 +80,56 @@ TEST(Catalog, use_and_qualified_names) {
   EXPECT_EQ(o.ddl_statements, o.applied);
 }
 
+TEST(Catalog, blanks_in_strings_stay) {
+  const auto o = outline_of(
+      "CREATE TABLE t (\n"
+      "  a  INT   CHECK (a <> 'x  \\'  y'),\n"
+      "  e ENUM('a  b',   'c'),\n"
+      "  d VARCHAR(20)   DEFAULT 'p''  q',\n"
+      "  CONSTRAINT c CHECK (d <>   'l1\n  l2'   AND `d` <> \"r  s\")\n"
+      ");\n");
+  const Table *t = table(o, "", "t");
+  ASSERT_NE(nullptr, t);
+  ASSERT_EQ(3u, t->columns.size());
+  EXPECT_EQ("ENUM('a  b', 'c')", t->columns[1].type);
+  EXPECT_EQ("'p''  q'", t->columns[2].default_value);
+  ASSERT_EQ(2u, t->checks.size());
+  EXPECT_EQ("a <> 'x  \\'  y'", t->checks[0].expression);
+  EXPECT_EQ("d <> 'l1\n  l2' AND `d` <> \"r  s\"", t->checks[1].expression);
+}
+
+TEST(Catalog, blanks_follow_no_backslash_escapes) {
+  const auto o = outline_of(
+      "SET sql_mode = 'NO_BACKSLASH_ESCAPES';\n"
+      "CREATE TABLE t (a VARCHAR(9) CHECK (a <> 'x\\'   AND a <> 'y  z'));\n");
+  const Table *t = table(o, "", "t");
+  ASSERT_NE(nullptr, t);
+  ASSERT_EQ(1u, t->checks.size());
+  EXPECT_EQ("a <> 'x\\' AND a <> 'y  z'", t->checks[0].expression);
+}
+
+TEST(Catalog, comments_in_a_view) {
+  const auto o = outline_of(
+      "CREATE VIEW v AS SELECT 1 AS a, -- it's   one  \r\n"
+      "    'x  y' AS b,  # two\n\n"
+      "  3 /* it's   three */   AS c,\n"
+      "  4--1 AS d;\n");
+  const Schema *s = schema(o, "");
+  ASSERT_NE(nullptr, s);
+  ASSERT_EQ(1u, s->views.size());
+  EXPECT_EQ("SELECT 1 AS a, -- it's   one\n'x  y' AS b, # two\n3 /* it's three */ AS c, 4--1 AS d",
+            s->views[0].definition);
+}
+
+// Only a line feed ends a line comment, as in the server's lexer.
+TEST(Catalog, a_carriage_return_ends_no_comment) {
+  const auto o = outline_of("CREATE VIEW v AS SELECT 1 AS a -- c\r , 2 AS b\n , 3 AS d;\n");
+  const Schema *s = schema(o, "");
+  ASSERT_NE(nullptr, s);
+  ASSERT_EQ(1u, s->views.size());
+  EXPECT_EQ("SELECT 1 AS a -- c\r , 2 AS b\n, 3 AS d", s->views[0].definition);
+}
+
 TEST(Catalog, alter_table) {
   const auto o = outline_of(
       "CREATE TABLE t (a INT, b INT, c INT, KEY kb (b));\n"

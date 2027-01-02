@@ -241,6 +241,8 @@ std::optional<Ir> native(std::string_view name, std::vector<Ir> &args) {
           if (*p >= '0' && *p <= '9') placed.push_back(args[static_cast<size_t>(*p - '0')]);
         }
       }
+      // The one native function the server writes back as an operator
+      if (std::string_view(n.cls) == "Item_func_isnull") return make("isnull", std::move(placed));
       return make(std::string("f:") + n.cls, std::move(placed));
     }
     if (n.arity == -1) any = &n;

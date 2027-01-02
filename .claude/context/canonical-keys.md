@@ -29,6 +29,8 @@ msm detects the command by a `--help` line starting `  canonical `, and the kind
 
 ## Gotchas
 
+- `ISNULL(x)` is the one native function the server writes back as an operator (`x is null`, `Item_func_isnull::print`); `native()` builds the `isnull` operator for it, so that `NOT` folds too.
+- The texts of a request come from the outline. Its `collapse` (`text_util.h`) squeezes blanks outside strings, quoted names and line comments only: squeezed inside them, a string has another value and a query ends at its first `-- ` comment.
 - String and hex/bit literals decode through `string_literal_value` / `hex_literal_bytes` in `text_util.h`, shared with `Catalog_fold::decode_string`, so keys and outline ENUM/SET values read a literal alike.
 - `NO_BACKSLASH_ESCAPES` comes from `sql_mode_bits`, not a substring search.
 - `ident_context` decides by `is_ident_wrapper`, a list of identifier-wrapping rules of its own (a third one besides `keywords.cc`'s `is_name_wrapper` and `semantic_tokens.cc`); a grammar change adding a wrapper must reach all three.

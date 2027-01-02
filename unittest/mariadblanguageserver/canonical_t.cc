@@ -352,6 +352,15 @@ TEST(Canonical, not_folds) {
   EXPECT_OTHER_EXPR("NOT b REGEXP 'x'", "b REGEXP 'x'");
 }
 
+TEST(Canonical, isnull_is_an_operator) {
+  EXPECT_SAME_EXPR("ISNULL(b)", "`b` is null");
+  EXPECT_SAME_EXPR("NOT ISNULL(b)", "`b` is not null");
+  EXPECT_SAME_EXPR("IF(ISNULL(b), 1, 2)", "if(`b` is null,1,2)");
+  EXPECT_SAME_QUERY("SELECT id FROM t WHERE ISNULL(a)", "select `t`.`id` AS `id` from `t` where `t`.`a` is null");
+  EXPECT_OTHER_EXPR("ISNULL(b)", "b IS NOT NULL");
+  EXPECT_OTHER_EXPR("ISNULL(b)", "ISNULL(a)");
+}
+
 TEST(Canonical, operators_and_literals) {
   EXPECT_SAME_EXPR("a % 2", "a MOD 2");
   EXPECT_SAME_EXPR("MOD(a, 2)", "a MOD 2");
